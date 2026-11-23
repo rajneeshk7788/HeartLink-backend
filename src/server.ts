@@ -10,6 +10,7 @@ import { config, isOriginAllowed } from './config';
 import { connectDB, disconnectDB } from './db';
 import authRoutes from './routes/auth.routes';
 import mediaRoutes from './routes/media.routes';
+import iceRoutes from './routes/ice.routes';
 import { typeDefs } from './graphql/schema/typeDefs';
 import { resolvers, GraphQLContext } from './graphql/resolvers';
 import { getContextUserFromToken } from './middleware/auth.middleware';
@@ -77,6 +78,7 @@ async function startServer() {
   // REST API Routes: authentication, plus chat photo upload/download (binary data)
   app.use('/api/auth', authRoutes);
   app.use('/api/media', mediaRoutes);
+  app.use('/api/ice-servers', iceRoutes);
 
   // Health check endpoint
   app.get('/api/health', (req: Request, res: Response) => {

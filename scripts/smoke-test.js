@@ -179,6 +179,12 @@ const waitFor = (socket, event, ms = 4000, pred = () => true) =>
   const goneDl = await fetch(BASE + photoMsg.content, { headers: { Authorization: `Bearer ${bob.accessToken}` } });
   ok(goneDl.status === 404, 'deleting the message deletes the photo');
 
+  // ---- Relay settings ----
+  const iceAnon = await fetch(BASE + '/api/ice-servers');
+  ok(iceAnon.status === 401, 'relay settings require login');
+  const ice = await (await fetch(BASE + '/api/ice-servers', { headers: { Authorization: `Bearer ${alice.accessToken}` } })).json();
+  ok(Array.isArray(ice.data?.iceServers) && ice.data.iceServers[0].urls[0].startsWith('stun:'), 'signed-in users get call servers');
+
   // ---- Calls ----
   const offer = { type: 'offer', sdp: 'v=0\r\n' };
   const answer = { type: 'answer', sdp: 'v=0\r\n' };

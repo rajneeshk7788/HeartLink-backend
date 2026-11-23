@@ -43,6 +43,13 @@ services:
       - key: SEED_DEMO_DATA
         value: "false"
       # Optional: SMTP for password-reset emails (forgot password does not work without it)
+      # Relay for calls between different networks. Set these in the Render dashboard.
+      - key: TURN_URL
+        sync: false
+      - key: TURN_USERNAME
+        sync: false
+      - key: TURN_CREDENTIAL
+        sync: false
       - key: SMTP_HOST
         sync: false
       - key: SMTP_PORT

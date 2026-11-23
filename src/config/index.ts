@@ -63,6 +63,15 @@ export const config = {
     pass: process.env.SMTP_PASS || '',
     from: process.env.SMTP_FROM || 'ConnectPulse <no-reply@connectpulse.local>',
   },
+  // Relay for calls between different networks (handed to signed-in apps by /api/ice-servers)
+  turn: {
+    urls: (process.env.TURN_URL || '')
+      .split(',')
+      .map((u) => u.trim())
+      .filter((u) => /^turns?:/.test(u)),
+    username: process.env.TURN_USERNAME || '',
+    credential: process.env.TURN_CREDENTIAL || '',
+  },
   callRingTimeoutMs: parseInt(process.env.CALL_RING_TIMEOUT_MS || '45000', 10),
 };
 
