@@ -1,6 +1,6 @@
 # Render Blueprint — https://render.com/docs/blueprint-spec
-# In Render: New + → Blueprint → paste this repo's URL. Render creates the PostgreSQL
-# database and the web service, wires DATABASE_URL between them and generates the JWT secrets.
+# In Render: New + → Blueprint → paste this repo's URL, then enter DATABASE_URL (from neon.tech).
+# Render creates the web service and generates the JWT secrets.
 # Deploys are driven by GitHub Actions (.github/workflows/deploy.yml) through the
 # service's Deploy Hook, after the tests pass — not by Render auto-deploy.
 services:
@@ -30,11 +30,10 @@ services:
         value: 15m
       - key: JWT_REFRESH_EXPIRES_IN
         value: 7d
-      # PostgreSQL connection string, filled in automatically from the database below
+      # PostgreSQL connection string (Neon). Set it in the Render dashboard; it holds a password.
+      # Not a free Render database: those are deleted after 30 days + 14 days grace.
       - key: DATABASE_URL
-        fromDatabase:
-          name: heartlink-db
-          property: connectionString
+        sync: false
       # Allowed browser origins for the web app (comma-separated). The Android app
       # does not need this. Leave as-is until the web frontend is hosted.
       - key: CLIENT_URL
@@ -60,13 +59,3 @@ services:
         sync: false
       - key: SMTP_FROM
         sync: false
-
-databases:
-  - name: heartlink-db
-    databaseName: heartlink
-    user: heartlink
-    plan: free
-    region: singapore
-    postgresMajorVersion: "17"
-    # Only the web service connects (over Render's private network)
-    ipAllowList: []
