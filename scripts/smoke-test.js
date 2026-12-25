@@ -179,6 +179,51 @@ const waitFor = (socket, event, ms = 4000, pred = () => true) =>
   const goneDl = await fetch(BASE + photoMsg.content, { headers: { Authorization: `Bearer ${bob.accessToken}` } });
   ok(goneDl.status === 404, 'deleting the message deletes the photo');
 
+  // ---- Delete for me / delete chat ----
+  const contents = async (token) =>
+    (await gql(token, 'query($c:ID!){ GetMessages(conversationId:$c, limit:100){ id content } }', { c: conv.id })).data.GetMessages.map((m) => m.content);
+  const listOf = async (token) =>
+    (await gql(token, '{ GetConversations { id lastMessage { content } unreadCounts { userId count } } }')).data.GetConversations.find((c) => c.id === conv.id);
+  const say = async (token, content) =>
+    (await gql(token, 'mutation($c:ID!,$t:String!){ SendMessage(conversationId:$c, content:$t){ id } }', { c: conv.id, t: content })).data.SendMessage.id;
+  const HIDE = 'mutation($m:ID!){ DeleteMessage(messageId:$m, forEveryone:false) }';
+  const DEL_CHAT = 'mutation($c:ID!){ DeleteConversation(conversationId:$c) }';
+
+  const keep = 'keep-' + Date.now();
+  const hide = 'hide-' + Date.now();
+  await say(alice.accessToken, keep);
+  const hideId = await say(alice.accessToken, hide);
+  const aliceSeesHide = waitFor(sa, 'message:deleted', 1200, (d) => d.messageId === hideId);
+  const hid = await gql(bob.accessToken, HIDE, { m: hideId });
+  ok(hid.data?.DeleteMessage === true, 'bob can delete a received message for himself');
+  ok(!(await aliceSeesHide), 'alice is not told about it');
+  ok(!(await contents(bob.accessToken)).includes(hide) && (await contents(alice.accessToken)).includes(hide), 'the message is gone for bob only');
+  const bobView = await listOf(bob.accessToken);
+  ok(bobView.lastMessage?.content === keep && bobView.unreadCounts.find((u) => u.userId === bobId).count === 1, 'chat preview and unread count skip the deleted message');
+  ok(!!(await gql(bob.accessToken, 'mutation($m:ID!){ DeleteMessage(messageId:$m) }', { m: hideId })).errors, "bob CANNOT delete alice's message for everyone");
+  ok(!!(await gql(charlie.accessToken, HIDE, { m: hideId })).errors, 'charlie CANNOT touch messages in a chat he is not in');
+  ok(!!(await gql(charlie.accessToken, DEL_CHAT, { c: conv.id })).errors, 'charlie CANNOT delete alice/bob chat');
+
+  const chatDeleted = waitFor(sb, 'conversation:deleted');
+  const delChat = await gql(bob.accessToken, DEL_CHAT, { c: conv.id });
+  ok(delChat.data?.DeleteConversation === true && !!(await chatDeleted), 'bob deletes the chat');
+  ok(!(await listOf(bob.accessToken)) && (await contents(bob.accessToken)).length === 0, 'the chat is gone from bob list, with no messages');
+  ok((await contents(alice.accessToken)).includes(keep), 'alice keeps her copy');
+
+  const ghost = waitFor(sb, 'conversation:created', 1200);
+  await gql(alice.accessToken, 'mutation($p:ID!){ CreateConversation(participantId:$p){ id } }', { p: bobId });
+  ok(!(await ghost) && !(await listOf(bob.accessToken)), 'alice opening the chat does not bring it back for bob');
+  const again = 'again-' + Date.now();
+  await say(alice.accessToken, again);
+  const back = await contents(bob.accessToken);
+  ok(!!(await listOf(bob.accessToken)) && back.length === 1 && back[0] === again, 'a new message brings the chat back without old messages');
+
+  await gql(bob.accessToken, DEL_CHAT, { c: conv.id });
+  await gql(alice.accessToken, DEL_CHAT, { c: conv.id });
+  const reopened = await gql(alice.accessToken, 'mutation($p:ID!){ CreateConversation(participantId:$p){ id lastMessage { id } } }', { p: bobId });
+  ok(reopened.data?.CreateConversation?.id === conv.id && !reopened.data.CreateConversation.lastMessage && !!(await listOf(alice.accessToken)), 'alice can start the deleted chat again, empty');
+  await say(alice.accessToken, 'hi again bob');
+
   // ---- Relay settings ----
   const iceAnon = await fetch(BASE + '/api/ice-servers');
   ok(iceAnon.status === 401, 'relay settings require login');

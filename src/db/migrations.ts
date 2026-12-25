@@ -130,4 +130,22 @@ export const migrations: Migration[] = [
       CREATE INDEX media_conversation_idx ON media (conversation_id);
     `,
   },
+  {
+    version: 3,
+    name: 'delete_for_me',
+    sql: `
+      -- Messages a user removed from their own view ("delete for me" / "delete chat").
+      -- The other person still sees them.
+      CREATE TABLE message_hides (
+        message_id  uuid NOT NULL REFERENCES messages (id) ON DELETE CASCADE,
+        user_id     uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+        hidden_at   timestamptz NOT NULL DEFAULT now(),
+        PRIMARY KEY (message_id, user_id)
+      );
+      CREATE INDEX message_hides_user_idx ON message_hides (user_id);
+
+      -- A deleted chat stays out of the user's list until the next message arrives
+      ALTER TABLE conversation_participants ADD COLUMN hidden boolean NOT NULL DEFAULT false;
+    `,
+  },
 ];

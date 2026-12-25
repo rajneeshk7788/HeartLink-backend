@@ -6,6 +6,7 @@ import {
   isValidId,
   conversationColumns,
   messageColumns,
+  visibleTo,
 } from '../../models/types';
 
 export const MAX_MESSAGE_LENGTH = 5000;
@@ -22,8 +23,11 @@ const fetchMessage = async (db: Tx | null, messageId: string): Promise<Message |
   return queryOne<Message>(sql, [messageId]);
 };
 
-const fetchConversation = async (conversationId: string): Promise<Conversation | null> =>
-  queryOne<Conversation>(`SELECT ${conversationColumns('c')} FROM conversations c WHERE c.id = $1`, [conversationId]);
+const fetchConversation = async (conversationId: string, viewerId: string): Promise<Conversation | null> =>
+  queryOne<Conversation>(`SELECT ${conversationColumns('c', '$2')} FROM conversations c WHERE c.id = $1`, [
+    conversationId,
+    viewerId,
+  ]);
 
 export class MessageService {
   /** Throws unless `userId` is a participant of the conversation. */
@@ -52,9 +56,9 @@ export class MessageService {
 
   static async getConversations(userId: string): Promise<Conversation[]> {
     return query<Conversation>(
-      `SELECT ${conversationColumns('c')}
+      `SELECT ${conversationColumns('c', '$1')}
          FROM conversations c
-         JOIN conversation_participants me ON me.conversation_id = c.id AND me.user_id = $1
+         JOIN conversation_participants me ON me.conversation_id = c.id AND me.user_id = $1 AND NOT me.hidden
         ORDER BY c.updated_at DESC`,
       [userId]
     );
@@ -62,10 +66,14 @@ export class MessageService {
 
   static async getConversation(conversationId: string, userId: string): Promise<Conversation | null> {
     if (!(await MessageService.isParticipant(conversationId, userId))) return null;
-    return fetchConversation(conversationId);
+    return fetchConversation(conversationId, userId);
   }
 
-  static async createConversation(currentUserId: string, participantId: string): Promise<Conversation> {
+  /** Opens the 1-on-1 chat with `participantId`; `created` is false when it already existed. */
+  static async createConversation(
+    currentUserId: string,
+    participantId: string
+  ): Promise<{ conversation: Conversation; created: boolean }> {
     if (currentUserId === participantId) {
       throw new Error('Cannot create conversation with yourself');
     }
@@ -75,7 +83,7 @@ export class MessageService {
 
     // One 1-on-1 conversation per pair, enforced by a unique key (safe against double taps / races)
     const directKey = [currentUserId, participantId].sort().join(':');
-    const conversationId = await withTransaction(async (tx) => {
+    const { id: conversationId, created } = await withTransaction(async (tx) => {
       const inserted = await tx.query(
         `INSERT INTO conversations (direct_key) VALUES ($1)
          ON CONFLICT (direct_key) DO NOTHING RETURNING id::text AS id`,
@@ -87,13 +95,19 @@ export class MessageService {
           `INSERT INTO conversation_participants (conversation_id, user_id) VALUES ($1, $2), ($1, $3)`,
           [id, currentUserId, participantId]
         );
-        return id;
+        return { id, created: true };
       }
       const existing = await tx.query('SELECT id::text AS id FROM conversations WHERE direct_key = $1', [directKey]);
-      return existing.rows[0].id as string;
+      const id = existing.rows[0].id as string;
+      // Reopening a chat this user had deleted puts it back in their list (still empty)
+      await tx.query(
+        'UPDATE conversation_participants SET hidden = false WHERE conversation_id = $1 AND user_id = $2',
+        [id, currentUserId]
+      );
+      return { id, created: false };
     });
 
-    return (await fetchConversation(conversationId))!;
+    return { conversation: (await fetchConversation(conversationId, currentUserId))!, created };
   }
 
   static async getMessages(conversationId: string, userId: string, limit = 50, offset = 0): Promise<Message[]> {
@@ -107,11 +121,11 @@ export class MessageService {
       `SELECT * FROM (
          SELECT ${messageColumns('m', 's')}
            FROM messages m JOIN users s ON s.id = m.sender_id
-          WHERE m.conversation_id = $1
+          WHERE m.conversation_id = $1 AND ${visibleTo('m', '$4')}
           ORDER BY m.created_at DESC, m.id DESC
           LIMIT $2 OFFSET $3
        ) page ORDER BY "createdAt" ASC, id ASC`,
-      [conversationId, safeLimit, safeOffset]
+      [conversationId, safeLimit, safeOffset, userId]
     );
   }
 
@@ -150,9 +164,11 @@ export class MessageService {
         conversationId,
         messageId,
       ]);
+      // Count it as unread for the others, and bring the chat back for anyone who had deleted it
       await tx.query(
-        `UPDATE conversation_participants SET unread_count = unread_count + 1
-          WHERE conversation_id = $1 AND user_id <> $2`,
+        `UPDATE conversation_participants
+            SET unread_count = unread_count + (CASE WHEN user_id <> $2 THEN 1 ELSE 0 END), hidden = false
+          WHERE conversation_id = $1`,
         [conversationId, senderId]
       );
       return (await fetchMessage(tx, messageId))!;
@@ -166,7 +182,7 @@ export class MessageService {
       `UPDATE conversation_participants cp
           SET unread_count = (
             SELECT count(*) FROM messages m
-             WHERE m.conversation_id = $1 AND m.sender_id <> $2
+             WHERE m.conversation_id = $1 AND m.sender_id <> $2 AND ${visibleTo('m', '$2')}
                AND NOT EXISTS (SELECT 1 FROM message_reads r WHERE r.message_id = m.id AND r.user_id = $2))
         WHERE cp.conversation_id = $1 AND cp.user_id = $2`,
       [conversationId, userId]
@@ -210,7 +226,7 @@ export class MessageService {
       const { rows } = await tx.query(
         `INSERT INTO message_reads (message_id, user_id)
          SELECT m.id, $2 FROM messages m
-          WHERE m.conversation_id = $1 AND m.sender_id <> $2
+          WHERE m.conversation_id = $1 AND m.sender_id <> $2 AND ${visibleTo('m', '$2')}
             AND NOT EXISTS (SELECT 1 FROM message_reads r WHERE r.message_id = m.id AND r.user_id = $2)
          ON CONFLICT DO NOTHING
          RETURNING message_id::text AS id`,
@@ -227,9 +243,34 @@ export class MessageService {
       return ids;
     });
 
-    return { conversation: (await fetchConversation(conversationId))!, messageIds };
+    return { conversation: (await fetchConversation(conversationId, userId))!, messageIds };
   }
 
+  /** Points the conversation at its newest remaining message. */
+  private static async repointLastMessage(tx: Tx, conversationId: string): Promise<void> {
+    await tx.query(
+      `UPDATE conversations c
+          SET last_message_id = (
+            SELECT m.id FROM messages m WHERE m.conversation_id = c.id ORDER BY m.created_at DESC, m.id DESC LIMIT 1)
+        WHERE c.id = $1`,
+      [conversationId]
+    );
+  }
+
+  /** Permanently removes messages (and their photos) that every participant has deleted for themselves. */
+  private static async purgeFullyHidden(tx: Tx, conversationId: string): Promise<void> {
+    const { rowCount } = await tx.query(
+      `DELETE FROM messages m
+        WHERE m.conversation_id = $1
+          AND NOT EXISTS (
+            SELECT 1 FROM conversation_participants cp
+             WHERE cp.conversation_id = m.conversation_id AND ${visibleTo('m', 'cp.user_id')})`,
+      [conversationId]
+    );
+    if (rowCount) await MessageService.repointLastMessage(tx, conversationId);
+  }
+
+  /** Deletes a message for everyone. Only its sender may do this. */
   static async deleteMessage(
     messageId: string,
     userId: string
@@ -237,10 +278,8 @@ export class MessageService {
     if (!isValidId(messageId)) {
       throw new Error('Message not found');
     }
-    const msg = await queryOne<{ conversation_id: string; sender_id: string; read_by_others: boolean }>(
-      `SELECT m.conversation_id::text AS conversation_id, m.sender_id::text AS sender_id,
-              EXISTS (SELECT 1 FROM message_reads r WHERE r.message_id = m.id AND r.user_id <> m.sender_id) AS read_by_others
-         FROM messages m WHERE m.id = $1`,
+    const msg = await queryOne<{ conversation_id: string; sender_id: string }>(
+      'SELECT conversation_id::text AS conversation_id, sender_id::text AS sender_id FROM messages WHERE id = $1',
       [messageId]
     );
     if (!msg) {
@@ -250,29 +289,62 @@ export class MessageService {
       throw new Error('Not authorized to delete this message');
     }
 
+    const participantIds = await MessageService.getParticipantIds(msg.conversation_id);
     await withTransaction(async (tx) => {
       await tx.query('DELETE FROM messages WHERE id = $1', [messageId]);
-      // If it was the latest message, point the conversation at the newest remaining one
-      await tx.query(
-        `UPDATE conversations c
-            SET last_message_id = (
-              SELECT m.id FROM messages m WHERE m.conversation_id = c.id ORDER BY m.created_at DESC, m.id DESC LIMIT 1)
-          WHERE c.id = $1 AND (c.last_message_id IS NULL OR c.last_message_id = $2)`,
-        [msg.conversation_id, messageId]
-      );
+      await MessageService.repointLastMessage(tx, msg.conversation_id);
       // An unread message that disappears should no longer count as unread
-      if (!msg.read_by_others) {
-        await tx.query(
-          `UPDATE conversation_participants SET unread_count = GREATEST(unread_count - 1, 0)
-            WHERE conversation_id = $1 AND user_id <> $2`,
-          [msg.conversation_id, userId]
-        );
+      for (const id of participantIds) {
+        if (id !== userId) await MessageService.recalculateUnread(tx, msg.conversation_id, id);
       }
     });
 
-    return {
-      conversationId: msg.conversation_id,
-      participantIds: await MessageService.getParticipantIds(msg.conversation_id),
-    };
+    return { conversationId: msg.conversation_id, participantIds };
+  }
+
+  /** Removes one message (sent or received) from this user's view only. */
+  static async hideMessage(messageId: string, userId: string): Promise<{ conversationId: string }> {
+    const msg = isValidId(messageId)
+      ? await queryOne<{ conversation_id: string }>(
+          'SELECT conversation_id::text AS conversation_id FROM messages WHERE id = $1',
+          [messageId]
+        )
+      : null;
+    if (!msg || !(await MessageService.isParticipant(msg.conversation_id, userId))) {
+      throw new Error('Message not found');
+    }
+
+    await withTransaction(async (tx) => {
+      await tx.query('INSERT INTO message_hides (message_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING', [
+        messageId,
+        userId,
+      ]);
+      await MessageService.recalculateUnread(tx, msg.conversation_id, userId);
+      await MessageService.purgeFullyHidden(tx, msg.conversation_id);
+    });
+    return { conversationId: msg.conversation_id };
+  }
+
+  /**
+   * Deletes a chat for this user: its messages disappear from their view and the chat leaves
+   * their list until a new message arrives. The other person keeps their copy.
+   */
+  static async deleteConversation(conversationId: string, userId: string): Promise<void> {
+    await MessageService.assertParticipant(conversationId, userId);
+    await withTransaction(async (tx) => {
+      // Locks the row, so a message being sent right now either is hidden too or brings the chat back
+      await tx.query(
+        'UPDATE conversation_participants SET hidden = true WHERE conversation_id = $1 AND user_id = $2',
+        [conversationId, userId]
+      );
+      await tx.query(
+        `INSERT INTO message_hides (message_id, user_id)
+         SELECT m.id, $2 FROM messages m WHERE m.conversation_id = $1
+         ON CONFLICT DO NOTHING`,
+        [conversationId, userId]
+      );
+      await MessageService.recalculateUnread(tx, conversationId, userId);
+      await MessageService.purgeFullyHidden(tx, conversationId);
+    });
   }
 }

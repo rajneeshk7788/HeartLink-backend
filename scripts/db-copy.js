@@ -27,6 +27,7 @@ const TABLES = [
   ['conversation_participants', `conversation_id IN (${KEEP_CHATS})`],
   ['messages', `conversation_id IN (${KEEP_CHATS})`],
   ['message_reads', `message_id IN (SELECT id FROM messages WHERE conversation_id IN (${KEEP_CHATS}))`],
+  ['message_hides', `message_id IN (SELECT id FROM messages WHERE conversation_id IN (${KEEP_CHATS}))`],
   ['media', `conversation_id IN (${KEEP_CHATS})`],
   ['call_records', `caller_id IN (${KEEP_USERS}) AND receiver_id IN (${KEEP_USERS})`],
 ];

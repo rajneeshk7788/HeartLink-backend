@@ -114,7 +114,10 @@ export const typeDefs = `#graphql
     SendMessage(conversationId: ID!, content: String!, type: MessageType): Message!
     MarkMessageAsRead(messageId: ID!): Message!
     MarkConversationAsRead(conversationId: ID!): Conversation!
-    DeleteMessage(messageId: ID!): Boolean!
+    "forEveryone (default) needs you to be the sender; false removes any message from your own view only."
+    DeleteMessage(messageId: ID!, forEveryone: Boolean = true): Boolean!
+    "Deletes the chat for you. The other person keeps their copy; it returns if a new message arrives."
+    DeleteConversation(conversationId: ID!): Boolean!
     CreateCallRecord(input: CreateCallInput!): CallRecord!
     "Calls are normally recorded by the server during socket signaling. A finished call cannot be changed."
     UpdateCallStatus(

@@ -100,8 +100,15 @@ export const messageJson = (m: string, s: string) => `json_build_object(
   'status', ${m}.status, 'createdAt', ${m}.created_at, 'updatedAt', ${m}.updated_at,
   'sender', ${userJson(s)}, 'readBy', ${readByArray(m)})`;
 
-/** Columns for a conversation alias `c` (participants, unread counts, last message). */
-export const conversationColumns = (c: string) => `
+/** SQL condition: message alias `m` has not been deleted by `viewer` (a placeholder such as $1) for themselves. */
+export const visibleTo = (m: string, viewer: string) =>
+  `NOT EXISTS (SELECT 1 FROM message_hides h WHERE h.message_id = ${m}.id AND h.user_id = ${viewer})`;
+
+/**
+ * Columns for a conversation alias `c` as `viewer` (a placeholder such as $1) sees it:
+ * participants, unread counts and the newest message they have not deleted for themselves.
+ */
+export const conversationColumns = (c: string, viewer: string) => `
   ${c}.id::text AS id, ${c}.created_at AS "createdAt", ${c}.updated_at AS "updatedAt",
   (SELECT COALESCE(json_agg(${userJson('pu')} ORDER BY pp.joined_at), '[]')
      FROM conversation_participants pp JOIN users pu ON pu.id = pp.user_id
@@ -110,7 +117,8 @@ export const conversationColumns = (c: string) => `
      FROM conversation_participants up WHERE up.conversation_id = ${c}.id) AS "unreadCounts",
   (SELECT ${messageJson('lm', 'ls')}
      FROM messages lm JOIN users ls ON ls.id = lm.sender_id
-    WHERE lm.id = ${c}.last_message_id) AS "lastMessage"`;
+    WHERE lm.conversation_id = ${c}.id AND ${visibleTo('lm', viewer)}
+    ORDER BY lm.created_at DESC, lm.id DESC LIMIT 1) AS "lastMessage"`;
 
 /** Columns for a call record alias `cr` joined with caller `ca` and receiver `re`. */
 export const callColumns = (cr: string, ca: string, re: string) => `

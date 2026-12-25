@@ -119,9 +119,11 @@ export class MediaService {
         conversationId,
         messageId,
       ]);
+      // Count it as unread for the others, and bring the chat back for anyone who had deleted it
       await tx.query(
-        `UPDATE conversation_participants SET unread_count = unread_count + 1
-          WHERE conversation_id = $1 AND user_id <> $2`,
+        `UPDATE conversation_participants
+            SET unread_count = unread_count + (CASE WHEN user_id <> $2 THEN 1 ELSE 0 END), hidden = false
+          WHERE conversation_id = $1`,
         [conversationId, senderId]
       );
       const { rows: msgRows } = await tx.query(
@@ -144,7 +146,8 @@ export class MediaService {
       `SELECT md.mime_type AS mime, md.data, md.size_bytes AS size
          FROM media md
          JOIN conversation_participants cp ON cp.conversation_id = md.conversation_id AND cp.user_id = $2
-        WHERE md.id = $1`,
+        WHERE md.id = $1
+          AND NOT EXISTS (SELECT 1 FROM message_hides h WHERE h.message_id = md.message_id AND h.user_id = $2)`,
       [mediaId, userId]
     );
   }

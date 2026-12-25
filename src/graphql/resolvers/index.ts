@@ -145,12 +145,13 @@ export const resolvers = {
 
     CreateConversation: async (_: any, { participantId }: { participantId: string }, context: GraphQLContext) => {
       const user = checkAuth(context);
-      const conversation = await run(() =>
+      const { conversation, created } = await run(() =>
         MessageService.createConversation(user.id, participantId)
       );
 
-      // Notify the participant that a conversation is available
-      emitToUser(participantId, 'conversation:created', serialize(conversation));
+      // Only a new chat is announced: an existing one may have been deleted by the other person,
+      // and must not reappear for them until a message is sent
+      if (created) emitToUser(participantId, 'conversation:created', serialize(conversation));
 
       return conversation;
     },
@@ -204,12 +205,29 @@ export const resolvers = {
       return conversation;
     },
 
-    DeleteMessage: async (_: any, { messageId }: { messageId: string }, context: GraphQLContext) => {
+    DeleteMessage: async (
+      _: any,
+      { messageId, forEveryone }: { messageId: string; forEveryone?: boolean },
+      context: GraphQLContext
+    ) => {
       const user = checkAuth(context);
+      if (forEveryone === false) {
+        const { conversationId } = await run(() => MessageService.hideMessage(messageId, user.id));
+        // Only this user's own devices
+        emitToUser(user.id, 'message:deleted', { conversationId, messageId });
+        return true;
+      }
       const { conversationId, participantIds } = await run(() =>
         MessageService.deleteMessage(messageId, user.id)
       );
       emitToUsers(participantIds, 'message:deleted', { conversationId, messageId });
+      return true;
+    },
+
+    DeleteConversation: async (_: any, { conversationId }: { conversationId: string }, context: GraphQLContext) => {
+      const user = checkAuth(context);
+      await run(() => MessageService.deleteConversation(conversationId, user.id));
+      emitToUser(user.id, 'conversation:deleted', { conversationId });
       return true;
     },
 
