@@ -72,8 +72,16 @@ export const config = {
     username: process.env.TURN_USERNAME || '',
     credential: process.env.TURN_CREDENTIAL || '',
   },
+  // Accounts with full access to the admin dashboard (comma-separated emails)
+  adminEmails: (process.env.ADMIN_EMAILS || '')
+    .split(',')
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean),
   callRingTimeoutMs: parseInt(process.env.CALL_RING_TIMEOUT_MS || '45000', 10),
 };
+
+export const isAdminEmail = (email: string | null | undefined): boolean =>
+  !!email && config.adminEmails.includes(email.toLowerCase());
 
 if (!isProduction && config.jwtSecret === DEV_ACCESS_SECRET) {
   console.warn('[Config] Using development JWT secrets. Set JWT_SECRET / JWT_REFRESH_SECRET for any shared deployment.');

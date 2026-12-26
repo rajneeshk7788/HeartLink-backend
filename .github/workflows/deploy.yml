@@ -67,6 +67,7 @@ jobs:
           JWT_SECRET: ci-only-access-secret
           JWT_REFRESH_SECRET: ci-only-refresh-secret
           SEED_DEMO_DATA: 'true'
+          ADMIN_EMAILS: alice@example.com
         run: |
           node dist/server.js > server.log 2>&1 &
           for i in $(seq 1 30); do

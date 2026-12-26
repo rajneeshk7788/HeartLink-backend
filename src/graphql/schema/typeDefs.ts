@@ -44,6 +44,34 @@ export const typeDefs = `#graphql
     updatedAt: String!
   }
 
+  type AdminStats {
+    totalUsers: Int!
+    onlineUsers: Int!
+    newUsersThisWeek: Int!
+    blockedUsers: Int!
+    totalChats: Int!
+    totalMessages: Int!
+    totalPhotos: Int!
+    totalCalls: Int!
+  }
+
+  "A user as the admin dashboard sees them."
+  type AdminUser {
+    id: ID!
+    username: String!
+    email: String!
+    displayName: String!
+    avatar: String
+    bio: String
+    gender: String
+    isOnline: Boolean!
+    lastSeen: String
+    createdAt: String!
+    blocked: Boolean!
+    isAdmin: Boolean!
+    messageCount: Int!
+  }
+
   type UnreadCount {
     userId: ID!
     count: Int!
@@ -100,12 +128,21 @@ export const typeDefs = `#graphql
 
   type Query {
     GetCurrentUser: User!
+    "Members: the person with exactly this username. Admins: all users, filtered by name."
     SearchUsers(query: String): [User!]!
     GetUserProfile(userId: ID!): User
     GetConversations: [Conversation!]!
     GetConversation(conversationId: ID!): Conversation
     GetMessages(conversationId: ID!, limit: Int, offset: Int): [Message!]!
     GetCallHistory: [CallRecord!]!
+
+    "The Admin* operations need an account listed in ADMIN_EMAILS."
+    AdminStats: AdminStats!
+    AdminUsers(search: String, limit: Int, offset: Int): [AdminUser!]!
+    "Chats of one user, or of everybody without userId."
+    AdminConversations(userId: ID, limit: Int, offset: Int): [Conversation!]!
+    AdminMessages(conversationId: ID!, limit: Int, offset: Int): [Message!]!
+    AdminCalls(limit: Int, offset: Int): [CallRecord!]!
   }
 
   type Mutation {
@@ -126,5 +163,11 @@ export const typeDefs = `#graphql
       "Ignored: the server measures the duration from when the call was answered."
       duration: Int @deprecated(reason: "The server measures call duration.")
     ): CallRecord!
+
+    AdminSetUserBlocked(userId: ID!, blocked: Boolean!): AdminUser!
+    "Permanently deletes the account and all of its chats."
+    AdminDeleteUser(userId: ID!): Boolean!
+    "Deletes any message for everyone."
+    AdminDeleteMessage(messageId: ID!): Boolean!
   }
 `;

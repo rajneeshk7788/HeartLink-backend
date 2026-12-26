@@ -2,7 +2,8 @@
  * End-to-end smoke test: auth, authorization, GraphQL, Socket.IO chat/typing/read
  * receipts and the full call-signaling state machine.
  *
- * Needs a running backend with the demo users seeded (SEED_DEMO_DATA=true):
+ * Needs a running backend with the demo users seeded and alice as admin
+ * (SEED_DEMO_DATA=true ADMIN_EMAILS=alice@example.com):
  *   SMOKE_BASE_URL=http://localhost:5000 npm run test:smoke
  *
  * It creates messages/calls, so never point it at production data.
@@ -101,6 +102,65 @@ const waitFor = (socket, event, ms = 4000, pred = () => true) =>
 
   const badAvatar = await gql(alice.accessToken, 'mutation{ UpdateProfile(input:{avatar:"javascript:alert(1)"}){ id } }');
   ok(!!badAvatar.errors, 'non-http avatar URL rejected');
+
+  // ---- Admin access and the private user list ----
+  ok(alice.user.isAdmin === true && bob.user.isAdmin === false, 'login says who is an admin');
+  const browse = await gql(bob.accessToken, '{ all: SearchUsers(query:"") { id } part: SearchUsers(query:"ali") { id } exact: SearchUsers(query:"@Alice") { username } }');
+  ok(browse.data.all.length === 0 && browse.data.part.length === 0, 'a member CANNOT browse other users');
+  ok(browse.data.exact[0]?.username === 'alice', 'a member can find a friend by exact username');
+  const u = `tmp${Date.now().toString(36)}`;
+  const tmp = (await post('/api/auth/register', { username: u, email: `${u}@example.com`, password: 'Password123!', displayName: 'Temp User' })).json.data;
+  const stranger = await gql(bob.accessToken, 'query($i:ID!){ GetUserProfile(userId:$i){ id } }', { i: tmp.user.id });
+  ok(!!stranger.errors, "a member CANNOT open a stranger's profile by id");
+  const adminOps = {
+    AdminStats: '{ AdminStats { totalUsers } }',
+    AdminUsers: '{ AdminUsers { id } }',
+    AdminConversations: '{ AdminConversations { id } }',
+    AdminMessages: `{ AdminMessages(conversationId:"${conv.id}") { id } }`,
+    AdminCalls: '{ AdminCalls { id } }',
+    AdminSetUserBlocked: `mutation{ AdminSetUserBlocked(userId:"${tmp.user.id}", blocked:true) { id } }`,
+    AdminDeleteUser: `mutation{ AdminDeleteUser(userId:"${tmp.user.id}") }`,
+    AdminDeleteMessage: `mutation{ AdminDeleteMessage(messageId:"${conv.id}") }`,
+  };
+  for (const [name, op] of Object.entries(adminOps)) {
+    const r = await gql(bob.accessToken, op);
+    ok(!r.data?.[name] && r.errors?.[0]?.extensions?.code === 'FORBIDDEN', `a member CANNOT use ${name}`);
+  }
+  const claim = await post('/api/auth/register', { username: `${u}x`, email: 'ALICE@example.com', password: 'Password123!', displayName: 'Fake' });
+  ok(claim.status === 400, 'an admin email cannot be registered again');
+
+  const dash = await gql(alice.accessToken, `query($s:String,$u:ID){ AdminStats { totalUsers totalMessages } AdminUsers(search:$s) { id email blocked isAdmin messageCount } AdminConversations(userId:$u) { id } AdminCalls { id } }`, { s: `${u}@example`, u: bob.user.id });
+  ok(!dash.errors && dash.data.AdminStats.totalUsers >= 4 && dash.data.AdminUsers[0]?.id === tmp.user.id && dash.data.AdminUsers[0].email === `${u}@example.com`, 'admin sees statistics and finds users by email');
+  ok(dash.data?.AdminConversations.some((c) => c.id === conv.id), "admin sees a user's chats");
+
+  // A chat the admin is not part of
+  const bc0 = await gql(bob.accessToken, 'mutation($p:ID!){ CreateConversation(participantId:$p){ id } }', { p: tmp.user.id });
+  const cid0 = bc0.data.CreateConversation.id;
+  const bm0 = await gql(bob.accessToken, 'mutation($c:ID!){ SendMessage(conversationId:$c, content:"private hello"){ id } }', { c: cid0 });
+  const mid0 = bm0.data.SendMessage.id;
+  const adminRead = await gql(alice.accessToken, 'query($c:ID!){ AdminMessages(conversationId:$c){ id content } }', { c: cid0 });
+  ok(adminRead.data?.AdminMessages[0]?.content === 'private hello', 'admin can read any chat');
+  const adminDel = await gql(alice.accessToken, 'mutation($m:ID!){ AdminDeleteMessage(messageId:$m) }', { m: mid0 });
+  const afterDel = await gql(tmp.accessToken, 'query($c:ID!){ GetMessages(conversationId:$c){ id } GetConversations { unreadCounts { userId count } } }', { c: cid0 });
+  ok(adminDel.data?.AdminDeleteMessage && afterDel.data.GetMessages.length === 0 && afterDel.data.GetConversations[0].unreadCounts.every((x) => x.count === 0), 'admin can remove a message for everyone');
+
+  const block = 'mutation($i:ID!,$b:Boolean!){ AdminSetUserBlocked(userId:$i, blocked:$b){ blocked } }';
+  const st = await connect(tmp.accessToken);
+  const kicked = waitFor(st, 'disconnect');
+  const blocked = await gql(alice.accessToken, block, { i: tmp.user.id, b: true });
+  ok(blocked.data?.AdminSetUserBlocked.blocked && !!(await kicked), 'blocking disconnects the user');
+  const blockedCall = await gql(tmp.accessToken, '{ GetConversations { id } }');
+  const blockedLogin = await post('/api/auth/login', { email: `${u}@example.com`, password: 'Password123!' });
+  const blockedRefresh = await post('/api/auth/refresh-token', { refreshToken: tmp.refreshToken });
+  ok(!!blockedCall.errors && blockedLogin.status === 401 && /blocked/.test(blockedLogin.json.message) && blockedRefresh.status === 401, 'a blocked user is signed out and cannot sign in');
+  await gql(alice.accessToken, block, { i: tmp.user.id, b: false });
+  ok(!!(await login(`${u}@example.com`))?.accessToken, 'an unblocked user can sign in again');
+  const self = await gql(alice.accessToken, block, { i: alice.user.id, b: true });
+  ok(!!self.errors, 'an admin account cannot be blocked');
+  const wiped = await gql(alice.accessToken, 'mutation($i:ID!){ AdminDeleteUser(userId:$i) }', { i: tmp.user.id });
+  const gone = await login(`${u}@example.com`);
+  const bobList = await gql(bob.accessToken, '{ GetConversations { id } }');
+  ok(wiped.data?.AdminDeleteUser && !gone && !bobList.data.GetConversations.some((c) => c.id === cid0), 'admin can delete an account with its chats');
 
   // ---- Sockets ----
   const sa = await connect(alice.accessToken);

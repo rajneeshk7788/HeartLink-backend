@@ -136,6 +136,15 @@ export class MediaService {
     return { message, participantIds: await MessageService.getParticipantIds(conversationId) };
   }
 
+  /** Admins only: any photo. */
+  static async getForAdmin(mediaId: string): Promise<{ mime: string; data: Buffer; size: number } | null> {
+    if (!isValidId(mediaId)) return null;
+    return queryOne<{ mime: string; data: Buffer; size: number }>(
+      'SELECT mime_type AS mime, data, size_bytes AS size FROM media WHERE id = $1',
+      [mediaId]
+    );
+  }
+
   /** Returns the photo if `userId` is a participant of its conversation, otherwise null. */
   static async getForUser(
     mediaId: string,

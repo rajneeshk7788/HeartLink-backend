@@ -1,10 +1,15 @@
 import { Response } from 'express';
 import { AuthService } from '../../services/auth/auth.service';
 import { AuthenticatedRequest } from '../../middleware/auth.middleware';
+import { isAdminEmail } from '../../config';
+import { User } from '../../models/types';
 import { verifyAccessToken } from '../../utils/jwt';
 
 const isNonEmptyString = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0;
 const optionalString = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
+
+/** Tells the app whether to show the admin dashboard (the server checks every admin request itself). */
+const withRole = (user: User) => ({ ...user, isAdmin: isAdminEmail(user.email) });
 
 export class AuthController {
   static async register(req: AuthenticatedRequest, res: Response): Promise<void> {
@@ -54,7 +59,7 @@ export class AuthController {
       res.status(201).json({
         success: true,
         message: 'Account registered successfully',
-        data: result,
+        data: { ...result, user: withRole(result.user) },
       });
     } catch (err: any) {
       res.status(400).json({
@@ -81,7 +86,7 @@ export class AuthController {
       res.status(200).json({
         success: true,
         message: 'Logged in successfully',
-        data: result,
+        data: { ...result, user: withRole(result.user) },
       });
     } catch (err: any) {
       res.status(401).json({
@@ -216,7 +221,7 @@ export class AuthController {
 
       res.status(200).json({
         success: true,
-        data: { user },
+        data: { user: withRole(user) },
       });
     } catch (err: any) {
       res.status(500).json({

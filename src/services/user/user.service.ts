@@ -14,7 +14,7 @@ const MAX_QUERY_LENGTH = 50;
 export const ALLOWED_GENDERS = ['male', 'female', 'non-binary', 'other', 'prefer-not-to-say'];
 
 /** Escape LIKE wildcards so user input is matched literally. */
-const escapeLike = (value: string): string => value.replace(/[\\%_]/g, (c) => `\\${c}`);
+export const escapeLike = (value: string): string => value.replace(/[\\%_]/g, (c) => `\\${c}`);
 
 export class UserService {
   static async findById(userId: string): Promise<User | null> {
@@ -22,6 +22,39 @@ export class UserService {
     return queryOne<User>(`SELECT ${selfUserColumns('u')} FROM users u WHERE u.id = $1`, [userId]);
   }
 
+  /** The user behind a session; null when the account is gone or blocked. */
+  static async findActive(userId: string): Promise<User | null> {
+    if (!isValidId(userId)) return null;
+    return queryOne<User>(`SELECT ${selfUserColumns('u')} FROM users u WHERE u.id = $1 AND u.blocked_at IS NULL`, [
+      userId,
+    ]);
+  }
+
+  /** Ids of everyone this user shares a chat with. */
+  static async getContactIds(userId: string): Promise<string[]> {
+    if (!isValidId(userId)) return [];
+    const rows = await query<{ id: string }>(
+      `SELECT DISTINCT other.user_id::text AS id
+         FROM conversation_participants mine
+         JOIN conversation_participants other
+           ON other.conversation_id = mine.conversation_id AND other.user_id <> mine.user_id
+        WHERE mine.user_id = $1`,
+      [userId]
+    );
+    return rows.map((r) => r.id);
+  }
+
+  /** Finds one person by their exact username: members cannot browse who else is registered. */
+  static async findByUsername(searchText: string, currentUserId: string): Promise<User[]> {
+    const username = (searchText || '').trim().replace(/^@/, '').toLowerCase();
+    if (!username) return [];
+    return query<User>(
+      `SELECT ${selfUserColumns('u')} FROM users u WHERE u.id <> $1 AND u.username = $2 AND u.blocked_at IS NULL`,
+      [currentUserId, username]
+    );
+  }
+
+  /** Admins only: browse and search all users. */
   static async searchUsers(searchText: string, currentUserId: string): Promise<User[]> {
     const trimmed = (searchText || '').trim().slice(0, MAX_QUERY_LENGTH);
 

@@ -6,7 +6,7 @@ import { ApolloServer } from '@apollo/server';
 import { expressMiddleware } from '@apollo/server/express4';
 import { Server as SocketIOServer, Socket } from 'socket.io';
 
-import { config, isOriginAllowed } from './config';
+import { config, isAdminEmail, isOriginAllowed } from './config';
 import { connectDB, disconnectDB } from './db';
 import authRoutes from './routes/auth.routes';
 import mediaRoutes from './routes/media.routes';
@@ -155,13 +155,14 @@ async function startServer() {
         return next(new Error('Invalid or expired socket authentication token'));
       }
 
-      const user = await UserService.findById(payload.userId);
+      const user = await UserService.findActive(payload.userId);
       if (!user) {
         return next(new Error('User not found'));
       }
 
       socket.data.userId = user.id;
       socket.data.user = user;
+      socket.data.isAdmin = isAdminEmail(user.email);
       next();
     } catch (err: any) {
       next(new Error(`Socket authentication error: ${err.message}`));

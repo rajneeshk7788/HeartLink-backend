@@ -3,6 +3,7 @@ import multer from 'multer';
 import { requireAuth, AuthenticatedRequest } from '../middleware/auth.middleware';
 import { rateLimit } from '../middleware/rateLimit.middleware';
 import { MediaService, MAX_IMAGE_BYTES } from '../services/media/media.service';
+import { isAdminEmail } from '../config';
 import { emitToUsers } from '../sockets/socketManager';
 
 /**
@@ -58,7 +59,9 @@ router.post('/', requireAuth, uploadLimiter, handleUpload, async (req: Authentic
 
 router.get('/:mediaId', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const media = await MediaService.getForUser(req.params.mediaId, req.user!.id);
+    const media = isAdminEmail(req.user!.email)
+      ? await MediaService.getForAdmin(req.params.mediaId)
+      : await MediaService.getForUser(req.params.mediaId, req.user!.id);
     if (!media) {
       res.status(404).json({ success: false, message: 'Photo not found' });
       return;

@@ -3,7 +3,7 @@ import bcrypt from 'bcryptjs';
 import { query, queryOne, withTransaction, Tx } from '../../db';
 import { User, selfUserColumns } from '../../models/types';
 import { signAccessToken, signRefreshToken, verifyRefreshToken, hashToken } from '../../utils/jwt';
-import { config } from '../../config';
+import { config, isAdminEmail } from '../../config';
 import { isMailConfigured, sendPasswordResetEmail } from '../../utils/mailer';
 import { isSafeHttpUrl, isUniqueViolation } from '../../utils/validation';
 import { ALLOWED_GENDERS } from '../user/user.service';
@@ -84,6 +84,13 @@ export class AuthService {
       throw new Error('This username is already taken');
     }
 
+    // Emails are not verified, so nobody may claim an admin address by registering it.
+    // Register the account first, then add its email to ADMIN_EMAILS.
+    if (isAdminEmail(email)) {
+      console.warn('[Auth] Refused a registration with an ADMIN_EMAILS address: register first, then set ADMIN_EMAILS');
+      throw new Error('An account with this email already exists');
+    }
+
     const passwordHash = await bcrypt.hash(dto.password, BCRYPT_ROUNDS);
 
     try {
@@ -114,8 +121,8 @@ export class AuthService {
   }
 
   static async login(dto: LoginDTO): Promise<AuthResponse> {
-    const row = await queryOne<{ id: string; password_hash: string }>(
-      'SELECT id::text AS id, password_hash FROM users WHERE email = $1',
+    const row = await queryOne<{ id: string; password_hash: string; blocked: boolean }>(
+      'SELECT id::text AS id, password_hash, blocked_at IS NOT NULL AS blocked FROM users WHERE email = $1',
       [dto.email.toLowerCase().trim()]
     );
     // Compare even when the user doesn't exist so response time doesn't reveal which emails are registered
@@ -123,6 +130,9 @@ export class AuthService {
     const isMatch = await bcrypt.compare(dto.password, hash);
     if (!row || !isMatch) {
       throw new Error('Invalid email or password');
+    }
+    if (row.blocked) {
+      throw new Error('This account has been blocked. Please contact support.');
     }
 
     return withTransaction(async (tx) => {

@@ -1,6 +1,12 @@
 import { Server, Socket } from 'socket.io';
 import { UserService } from '../services/user/user.service';
-import { onlineUsers, getOnlineUserIds } from './socketManager';
+import { ADMIN_ROOM, onlineUsers, getOnlineUserIds } from './socketManager';
+
+/** Presence is shared only with people the user chats with, and with admins. */
+const announce = async (io: Server, userId: string, event: string, data: object): Promise<void> => {
+  const contacts = await UserService.getContactIds(userId);
+  io.to([ADMIN_ROOM, ...contacts.map((id) => `user:${id}`)]).emit(event, data);
+};
 
 export const registerPresenceHandlers = (io: Server, socket: Socket): void => {
   const userId: string = socket.data.userId;
@@ -16,6 +22,14 @@ export const registerPresenceHandlers = (io: Server, socket: Socket): void => {
 
   // Join personal room for targeted events
   socket.join(`user:${userId}`);
+  if (socket.data.isAdmin) socket.join(ADMIN_ROOM);
+
+  const visibleOnlineIds = async (): Promise<string[]> => {
+    if (socket.data.isAdmin) return getOnlineUserIds();
+    const contacts = new Set(await UserService.getContactIds(userId));
+    return getOnlineUserIds().filter((id) => id === userId || contacts.has(id));
+  };
+  const logError = (err: any) => console.error('[Presence]', err.message);
 
   // If user just came online from 0 active connections
   if (wasOffline) {
@@ -23,24 +37,22 @@ export const registerPresenceHandlers = (io: Server, socket: Socket): void => {
     UserService.setPresence(userId, true).catch((err) =>
       console.error('[Presence] Failed to mark online:', err.message)
     );
-    socket.broadcast.emit('user:online', {
-      userId,
-      isOnline: true,
-      lastSeen: now.toISOString(),
-    });
+    announce(io, userId, 'user:online', { userId, isOnline: true, lastSeen: now.toISOString() }).catch(logError);
   }
 
-  // Push the full online list to the newly connected client
-  socket.emit('presence:sync', { onlineUserIds: getOnlineUserIds() });
+  // Push the list of online contacts to the newly connected client
+  visibleOnlineIds()
+    .then((onlineUserIds) => socket.emit('presence:sync', { onlineUserIds }))
+    .catch(logError);
 
-  // Client requests list of all currently online users
+  // Client asks which of its contacts are online
   socket.on('users:get_online', (callback?: (onlineUserIds: string[]) => void) => {
-    const onlineList = getOnlineUserIds();
-    if (typeof callback === 'function') {
-      callback(onlineList);
-    } else {
-      socket.emit('users:online_list', onlineList);
-    }
+    visibleOnlineIds()
+      .then((onlineList) => {
+        if (typeof callback === 'function') callback(onlineList);
+        else socket.emit('users:online_list', onlineList);
+      })
+      .catch(logError);
   });
 
   // Handle disconnect
@@ -56,11 +68,11 @@ export const registerPresenceHandlers = (io: Server, socket: Socket): void => {
       } catch (err: any) {
         console.error('[Presence] Failed to mark offline:', err.message);
       }
-      io.emit('user:offline', {
+      await announce(io, userId, 'user:offline', {
         userId,
         isOnline: false,
         lastSeen: lastSeen.toISOString(),
-      });
+      }).catch(logError);
     }
   });
 };

@@ -25,7 +25,7 @@ export const requireAuth = async (
       return;
     }
 
-    const user = await UserService.findById(payload.userId);
+    const user = await UserService.findActive(payload.userId);
     if (!user) {
       res.status(401).json({ success: false, message: 'User associated with token not found' });
       return;
@@ -44,7 +44,7 @@ export const getUserFromToken = async (token?: string | null): Promise<User | nu
   if (!token) return null;
   const payload = verifyAccessToken(token);
   if (!payload) return null;
-  return UserService.findById(payload.userId);
+  return UserService.findActive(payload.userId);
 };
 
 export const getContextUserFromToken = async (authHeader?: string): Promise<User | null> => {

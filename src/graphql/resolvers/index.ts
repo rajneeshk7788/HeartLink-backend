@@ -2,7 +2,9 @@ import { GraphQLError } from 'graphql';
 import { UserService } from '../../services/user/user.service';
 import { MessageService } from '../../services/message/message.service';
 import { CallService } from '../../services/call/call.service';
-import { emitToUser, emitToUsers, isUserOnline } from '../../sockets/socketManager';
+import { AdminService } from '../../services/admin/admin.service';
+import { isAdminEmail } from '../../config';
+import { disconnectUser, emitToUser, emitToUsers, getOnlineUserIds, isUserOnline } from '../../sockets/socketManager';
 import { User } from '../../models/types';
 
 export interface GraphQLContext {
@@ -17,6 +19,19 @@ const checkAuth = (context: GraphQLContext): User => {
   }
   return context.user;
 };
+
+const checkAdmin = (context: GraphQLContext): User => {
+  const user = checkAuth(context);
+  if (!isAdminEmail(user.email)) {
+    throw new GraphQLError('Not authorized: admins only', { extensions: { code: 'FORBIDDEN' } });
+  }
+  return user;
+};
+
+interface Page {
+  limit?: number;
+  offset?: number;
+}
 
 /** Converts service errors into client-friendly GraphQL errors. */
 const run = async <T>(fn: () => Promise<T>): Promise<T> => {
@@ -59,6 +74,13 @@ export const resolvers = {
     lastSeen: (parent: any) => toISO(parent.lastSeen),
   },
 
+  AdminUser: {
+    isOnline: (parent: any) => isUserOnline(idOf(parent)),
+    isAdmin: (parent: any) => isAdminEmail(parent.email),
+    createdAt: (parent: any) => toISORequired(parent.createdAt),
+    lastSeen: (parent: any) => toISO(parent.lastSeen),
+  },
+
   Conversation: {
     id: idOf,
     createdAt: (parent: any) => toISORequired(parent.createdAt),
@@ -92,12 +114,18 @@ export const resolvers = {
 
     SearchUsers: async (_: any, { query }: { query?: string }, context: GraphQLContext) => {
       const user = checkAuth(context);
-      return run(() => UserService.searchUsers(query || '', user.id));
+      return run(() =>
+        isAdminEmail(user.email)
+          ? UserService.searchUsers(query || '', user.id)
+          : UserService.findByUsername(query || '', user.id)
+      );
     },
 
     GetUserProfile: async (_: any, { userId }: { userId: string }, context: GraphQLContext) => {
-      checkAuth(context);
-      const profile = await UserService.getUserProfile(userId);
+      const user = checkAuth(context);
+      const allowed =
+        userId === user.id || isAdminEmail(user.email) || (await UserService.getContactIds(user.id)).includes(userId);
+      const profile = allowed ? await UserService.getUserProfile(userId) : null;
       if (!profile) {
         throw new GraphQLError('User not found', { extensions: { code: 'NOT_FOUND' } });
       }
@@ -135,6 +163,39 @@ export const resolvers = {
       const user = checkAuth(context);
       return run(() => CallService.getCallHistory(user.id));
     },
+
+    AdminStats: async (_: any, __: any, context: GraphQLContext) => {
+      checkAdmin(context);
+      return run(async () => ({ ...(await AdminService.getStats()), onlineUsers: getOnlineUserIds().length }));
+    },
+
+    AdminUsers: async (_: any, { search, limit, offset }: Page & { search?: string }, context: GraphQLContext) => {
+      checkAdmin(context);
+      return run(() => AdminService.getUsers(search, limit, offset));
+    },
+
+    AdminConversations: async (
+      _: any,
+      { userId, limit, offset }: Page & { userId?: string },
+      context: GraphQLContext
+    ) => {
+      const admin = checkAdmin(context);
+      return run(() => AdminService.getConversations(admin.id, userId, limit, offset));
+    },
+
+    AdminMessages: async (
+      _: any,
+      { conversationId, limit, offset }: Page & { conversationId: string },
+      context: GraphQLContext
+    ) => {
+      const admin = checkAdmin(context);
+      return run(() => AdminService.getMessages(admin.id, conversationId, limit, offset));
+    },
+
+    AdminCalls: async (_: any, { limit, offset }: Page, context: GraphQLContext) => {
+      checkAdmin(context);
+      return run(() => AdminService.getCalls(limit, offset));
+    },
   },
 
   Mutation: {
@@ -151,7 +212,13 @@ export const resolvers = {
 
       // Only a new chat is announced: an existing one may have been deleted by the other person,
       // and must not reappear for them until a message is sent
-      if (created) emitToUser(participantId, 'conversation:created', serialize(conversation));
+      if (created) {
+        emitToUser(participantId, 'conversation:created', serialize(conversation));
+        // The two can see each other's online status from now on
+        for (const [viewer, other] of [[user.id, participantId], [participantId, user.id]]) {
+          if (isUserOnline(other)) emitToUser(viewer, 'user:online', { userId: other, isOnline: true });
+        }
+      }
 
       return conversation;
     },
@@ -250,6 +317,32 @@ export const resolvers = {
     ) => {
       const user = checkAuth(context);
       return run(() => CallService.updateCallStatus(callId, status, duration, user.id));
+    },
+
+    AdminSetUserBlocked: async (
+      _: any,
+      { userId, blocked }: { userId: string; blocked: boolean },
+      context: GraphQLContext
+    ) => {
+      const admin = checkAdmin(context);
+      const user = await run(() => AdminService.setBlocked(admin.id, userId, blocked));
+      if (blocked) disconnectUser(userId);
+      return user;
+    },
+
+    AdminDeleteUser: async (_: any, { userId }: { userId: string }, context: GraphQLContext) => {
+      const admin = checkAdmin(context);
+      const affected = await run(() => AdminService.deleteUser(admin.id, userId));
+      disconnectUser(userId);
+      affected.forEach((a) => emitToUser(a.userId, 'conversation:deleted', { conversationId: a.conversationId }));
+      return true;
+    },
+
+    AdminDeleteMessage: async (_: any, { messageId }: { messageId: string }, context: GraphQLContext) => {
+      const admin = checkAdmin(context);
+      const { conversationId, participantIds } = await run(() => AdminService.deleteMessage(admin.id, messageId));
+      emitToUsers(participantIds, 'message:deleted', { conversationId, messageId });
+      return true;
     },
   },
 };

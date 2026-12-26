@@ -148,4 +148,21 @@ export const migrations: Migration[] = [
       ALTER TABLE conversation_participants ADD COLUMN hidden boolean NOT NULL DEFAULT false;
     `,
   },
+  {
+    version: 4,
+    name: 'admin',
+    sql: `
+      -- Set while an admin has blocked the account (cannot sign in)
+      ALTER TABLE users ADD COLUMN blocked_at timestamptz;
+
+      -- What admins did, including which private chats they opened
+      CREATE TABLE admin_log (
+        id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        admin_id    uuid REFERENCES users (id) ON DELETE SET NULL,
+        action      text NOT NULL,
+        target_id   uuid NOT NULL,
+        created_at  timestamptz NOT NULL DEFAULT now()
+      );
+    `,
+  },
 ];

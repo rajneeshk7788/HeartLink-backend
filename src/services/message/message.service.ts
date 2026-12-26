@@ -270,10 +270,11 @@ export class MessageService {
     if (rowCount) await MessageService.repointLastMessage(tx, conversationId);
   }
 
-  /** Deletes a message for everyone. Only its sender may do this. */
+  /** Deletes a message for everyone. Only its sender (or an admin) may do this. */
   static async deleteMessage(
     messageId: string,
-    userId: string
+    userId: string,
+    asAdmin = false
   ): Promise<{ conversationId: string; participantIds: string[] }> {
     if (!isValidId(messageId)) {
       throw new Error('Message not found');
@@ -285,7 +286,7 @@ export class MessageService {
     if (!msg) {
       throw new Error('Message not found');
     }
-    if (msg.sender_id !== userId) {
+    if (!asAdmin && msg.sender_id !== userId) {
       throw new Error('Not authorized to delete this message');
     }
 
@@ -295,7 +296,7 @@ export class MessageService {
       await MessageService.repointLastMessage(tx, msg.conversation_id);
       // An unread message that disappears should no longer count as unread
       for (const id of participantIds) {
-        if (id !== userId) await MessageService.recalculateUnread(tx, msg.conversation_id, id);
+        if (id !== msg.sender_id) await MessageService.recalculateUnread(tx, msg.conversation_id, id);
       }
     });
 

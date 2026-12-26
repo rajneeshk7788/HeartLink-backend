@@ -29,6 +29,14 @@ export const emitToUsers = (userIds: string[], event: string, data: any): void =
   }
 };
 
+/** Room of every connected admin device. */
+export const ADMIN_ROOM = 'admins';
+
+/** Drops all connections of a user (blocked or deleted). */
+export const disconnectUser = (userId: string): void => {
+  ioInstance?.in(`user:${userId}`).disconnectSockets(true);
+};
+
 export const emitToConversation = (conversationId: string, event: string, data: any): void => {
   if (ioInstance) {
     ioInstance.to(`conversation:${conversationId}`).emit(event, data);

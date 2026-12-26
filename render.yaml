@@ -41,6 +41,9 @@ services:
       # Demo users alice/bob/charlie (password Password123!). Set to "true" only for testing.
       - key: SEED_DEMO_DATA
         value: "false"
+      # Emails with access to the admin dashboard, comma-separated (register the account first)
+      - key: ADMIN_EMAILS
+        sync: false
       # Optional: SMTP for password-reset emails (forgot password does not work without it)
       # Relay for calls between different networks. Set these in the Render dashboard.
       - key: TURN_URL
