@@ -230,6 +230,45 @@ export class AuthService {
     return { message: 'Password has been reset successfully. Please log in with your new password.' };
   }
 
+  /**
+   * With ADMIN_PASSWORD set, the first ADMIN_EMAILS account always exists and has that password.
+   * Changing the setting changes the password and signs the admin out everywhere.
+   */
+  static async ensureAdminAccount(): Promise<void> {
+    const email = config.adminEmails[0];
+    const password = config.adminPassword;
+    if (!password) return;
+    if (!email || password.length < 10 || Buffer.byteLength(password) > 72) {
+      console.error('[Auth] ADMIN_PASSWORD ignored: set ADMIN_EMAILS too, and use 10 to 72 characters');
+      return;
+    }
+
+    const existing = await queryOne<{ id: string; password_hash: string }>(
+      'SELECT id::text AS id, password_hash FROM users WHERE email = $1',
+      [email]
+    );
+    if (existing) {
+      if (await bcrypt.compare(password, existing.password_hash)) return;
+      await AuthService.setPassword(existing.id, password);
+      console.log('[Auth] Admin password updated from ADMIN_PASSWORD');
+      return;
+    }
+
+    const name = email.split('@')[0].replace(/[^a-z0-9_.]/g, '').slice(0, 20);
+    const username = `${name || 'admin'}_${crypto.randomBytes(3).toString('hex')}`;
+    await query(
+      `INSERT INTO users (username, email, password_hash, display_name, avatar) VALUES ($1, $2, $3, 'Admin', $4)
+       ON CONFLICT (email) DO NOTHING`,
+      [
+        username,
+        email,
+        await bcrypt.hash(password, BCRYPT_ROUNDS),
+        `https://api.dicebear.com/7.x/avataaars/svg?seed=${encodeURIComponent(username)}`,
+      ]
+    );
+    console.log('[Auth] Admin account created from ADMIN_EMAILS and ADMIN_PASSWORD');
+  }
+
   /** Sets a new password and ends all sessions. Callers must check permission first. */
   static async setPassword(userId: string, newPassword: string): Promise<void> {
     if (newPassword.length < 6 || Buffer.byteLength(newPassword) > 72) {

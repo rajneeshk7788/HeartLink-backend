@@ -17,6 +17,7 @@ import { resolvers, GraphQLContext } from './graphql/resolvers';
 import { getContextUserFromToken } from './middleware/auth.middleware';
 import { verifyAccessToken } from './utils/jwt';
 import { UserService } from './services/user/user.service';
+import { AuthService } from './services/auth/auth.service';
 import { setIO } from './sockets/socketManager';
 import { registerPresenceHandlers } from './sockets/presence.socket';
 import { registerChatHandlers } from './sockets/chat.socket';
@@ -197,6 +198,8 @@ async function startServer() {
     const { seedInitialData } = await import('./utils/seed');
     await seedInitialData();
   }
+
+  await AuthService.ensureAdminAccount();
 
   httpServer.on('error', (err: any) => {
     if (err.code === 'EADDRINUSE') {

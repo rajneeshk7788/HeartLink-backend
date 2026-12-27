@@ -77,6 +77,9 @@ export const config = {
     .split(',')
     .map((e) => e.trim().toLowerCase())
     .filter(Boolean),
+  // Fixed password of the first ADMIN_EMAILS account, which is then created when missing.
+  // Set it only in the hosting dashboard, never in the code: the repository can be read by others.
+  adminPassword: process.env.ADMIN_PASSWORD || '',
   callRingTimeoutMs: parseInt(process.env.CALL_RING_TIMEOUT_MS || '45000', 10),
 };
 
