@@ -12,6 +12,8 @@ export type CallStatus = 'initiated' | 'ringing' | 'accepted' | 'rejected' | 'mi
 export interface PublicUser {
   id: string;
   username: string;
+  /** Short 9-digit id people share to be found */
+  userCode: string;
   displayName: string;
   avatar: string;
   bio: string;
@@ -35,6 +37,7 @@ export interface Message {
   content: string;
   type: MessageType;
   readBy: string[];
+  reactions: Array<{ userId: string; emoji: string }>;
   status: MessageStatus;
   createdAt: Date | string;
   updatedAt: Date | string;
@@ -79,10 +82,15 @@ export const isValidId = (id: unknown): id is string => typeof id === 'string' &
 
 /** json_build_object for a public user from table alias `u`. */
 export const userJson = (u: string) => `json_build_object(
-  'id', ${u}.id, 'username', ${u}.username, 'displayName', ${u}.display_name,
+  'id', ${u}.id, 'username', ${u}.username, 'userCode', ${u}.user_code::text, 'displayName', ${u}.display_name,
   'avatar', ${u}.avatar, 'bio', ${u}.bio, 'gender', ${u}.gender,
   'statusMessage', ${u}.status_message, 'isOnline', ${u}.is_online, 'lastSeen', ${u}.last_seen,
   'createdAt', ${u}.created_at, 'updatedAt', ${u}.updated_at)`;
+
+/** Emoji reactions to message alias `m`, oldest first. */
+const reactionsJson = (m: string) =>
+  `COALESCE((SELECT json_agg(json_build_object('userId', x.user_id, 'emoji', x.emoji) ORDER BY x.created_at)
+     FROM message_reactions x WHERE x.message_id = ${m}.id), '[]')`;
 
 /** Ids of users who have read message alias `m`, oldest first. */
 export const readByArray = (m: string) =>
@@ -92,13 +100,13 @@ export const readByArray = (m: string) =>
 export const messageColumns = (m: string, s: string) => `
   ${m}.id::text AS id, ${m}.conversation_id::text AS "conversationId", ${m}.content, ${m}.type, ${m}.status,
   ${m}.created_at AS "createdAt", ${m}.updated_at AS "updatedAt",
-  ${userJson(s)} AS sender, ${readByArray(m)} AS "readBy"`;
+  ${userJson(s)} AS sender, ${readByArray(m)} AS "readBy", ${reactionsJson(m)} AS reactions`;
 
 /** A message as a JSON object (for nesting, e.g. conversation.lastMessage). */
 export const messageJson = (m: string, s: string) => `json_build_object(
   'id', ${m}.id, 'conversationId', ${m}.conversation_id, 'content', ${m}.content, 'type', ${m}.type,
   'status', ${m}.status, 'createdAt', ${m}.created_at, 'updatedAt', ${m}.updated_at,
-  'sender', ${userJson(s)}, 'readBy', ${readByArray(m)})`;
+  'sender', ${userJson(s)}, 'readBy', ${readByArray(m)}, 'reactions', ${reactionsJson(m)})`;
 
 /** SQL condition: message alias `m` has not been deleted by `viewer` (a placeholder such as $1) for themselves. */
 export const visibleTo = (m: string, viewer: string) =>
@@ -129,12 +137,12 @@ export const callColumns = (cr: string, ca: string, re: string) => `
 
 /** Columns for the signed-in user's own record (never the password hash). */
 export const selfUserColumns = (u: string) => `
-  ${u}.id::text AS id, ${u}.username, ${u}.email, ${u}.display_name AS "displayName", ${u}.avatar, ${u}.bio,
+  ${u}.id::text AS id, ${u}.user_code::text AS "userCode", ${u}.username, ${u}.email, ${u}.display_name AS "displayName", ${u}.avatar, ${u}.bio,
   ${u}.gender, ${u}.status_message AS "statusMessage", ${u}.is_online AS "isOnline",
   ${u}.last_seen AS "lastSeen", ${u}.created_at AS "createdAt", ${u}.updated_at AS "updatedAt"`;
 
 /** Public user columns (no email). */
 export const publicUserColumns = (u: string) => `
-  ${u}.id::text AS id, ${u}.username, ${u}.display_name AS "displayName", ${u}.avatar, ${u}.bio,
+  ${u}.id::text AS id, ${u}.user_code::text AS "userCode", ${u}.username, ${u}.display_name AS "displayName", ${u}.avatar, ${u}.bio,
   ${u}.gender, ${u}.status_message AS "statusMessage", ${u}.is_online AS "isOnline",
   ${u}.last_seen AS "lastSeen", ${u}.created_at AS "createdAt", ${u}.updated_at AS "updatedAt"`;

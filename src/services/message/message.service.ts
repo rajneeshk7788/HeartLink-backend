@@ -29,6 +29,9 @@ const fetchConversation = async (conversationId: string, viewerId: string): Prom
     viewerId,
   ]);
 
+// One emoji, including skin tones, flags and joined ones such as a family
+const EMOJI_RE = new RegExp('^\\p{RGI_Emoji}$', 'v');
+
 export class MessageService {
   /** Throws unless `userId` is a participant of the conversation. */
   static async assertParticipant(conversationId: string, userId: string): Promise<void> {
@@ -301,6 +304,38 @@ export class MessageService {
     });
 
     return { conversationId: msg.conversation_id, participantIds };
+  }
+
+  /** Sets this user's emoji on a message; null removes it. */
+  static async react(
+    messageId: string,
+    userId: string,
+    emoji: string | null
+  ): Promise<{ message: Message; participantIds: string[] }> {
+    const msg = isValidId(messageId)
+      ? await queryOne<{ conversation_id: string; type: MessageType }>(
+          `SELECT m.conversation_id::text AS conversation_id, m.type FROM messages m
+            WHERE m.id = $1 AND ${visibleTo('m', '$2')}`,
+          [messageId, userId]
+        )
+      : null;
+    if (!msg || !(await MessageService.isParticipant(msg.conversation_id, userId))) {
+      throw new Error('Message not found');
+    }
+    if (emoji) {
+      if (emoji.length > 40 || !EMOJI_RE.test(emoji)) throw new Error('Choose one emoji');
+      if (msg.type === 'call_log') throw new Error('You cannot react to a call');
+      await query(
+        `INSERT INTO message_reactions (message_id, user_id, emoji) VALUES ($1, $2, $3)
+         ON CONFLICT (message_id, user_id) DO UPDATE SET emoji = excluded.emoji, created_at = now()`,
+        [messageId, userId, emoji]
+      );
+    } else {
+      await query('DELETE FROM message_reactions WHERE message_id = $1 AND user_id = $2', [messageId, userId]);
+    }
+    const message = await fetchMessage(null, messageId);
+    if (!message) throw new Error('Message not found');
+    return { message, participantIds: await MessageService.getParticipantIds(msg.conversation_id) };
   }
 
   /** Removes one message (sent or received) from this user's view only. */

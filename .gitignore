@@ -44,3 +44,6 @@ Thumbs.db
 
 # Bundled PostgreSQL data (local development)
 .local-pg/
+
+# Firebase private key: belongs only in the host settings
+*firebase-adminsdk*.json

@@ -11,7 +11,7 @@ import {
   selfUserColumns,
 } from '../../models/types';
 import { isAdminEmail } from '../../config';
-import { escapeLike } from '../user/user.service';
+import { escapeLike, parseUserCode } from '../user/user.service';
 import { MessageService } from '../message/message.service';
 import { AuthService } from '../auth/auth.service';
 
@@ -75,7 +75,7 @@ export class AdminService {
     ))!;
   }
 
-  /** All users, newest first; `search` matches name, username or email. */
+  /** All users, newest first; `search` matches name, username, email or exact User ID. */
   static async getUsers(
     search?: string | null,
     limit?: number | null,
@@ -86,14 +86,14 @@ export class AdminService {
     const pattern = `%${escapeLike((search || '').trim().slice(0, 100))}%`;
     return query<AdminUser>(
       `SELECT ${adminUserColumns} FROM users u
-        WHERE (u.username ILIKE $1 OR u.display_name ILIKE $1 OR u.email ILIKE $1)
+        WHERE (u.username ILIKE $1 OR u.display_name ILIKE $1 OR u.email ILIKE $1 OR u.user_code = $6::integer)
           AND CASE $4::text
                 WHEN 'online' THEN u.id = ANY($5::uuid[])
                 WHEN 'blocked' THEN u.blocked_at IS NOT NULL
                 WHEN 'new' THEN u.created_at > now() - interval '7 days'
                 ELSE true END
         ORDER BY u.created_at DESC, u.id LIMIT $2 OFFSET $3`,
-      [pattern, ...page(limit, offset), filter, onlineIds]
+      [pattern, ...page(limit, offset), filter, onlineIds, parseUserCode(search || '')]
     );
   }
 

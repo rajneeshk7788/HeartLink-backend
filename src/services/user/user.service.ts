@@ -16,6 +16,12 @@ export const ALLOWED_GENDERS = ['male', 'female', 'non-binary', 'other', 'prefer
 /** Escape LIKE wildcards so user input is matched literally. */
 export const escapeLike = (value: string): string => value.replace(/[\\%_]/g, (c) => `\\${c}`);
 
+/** The 9-digit User ID in a search text ("123 456 789" and "ID: 123-456-789" work too), or null. */
+export const parseUserCode = (text: string): string | null => {
+  const digits = text.trim().replace(/^(user\s*)?id\s*:?/i, '').replace(/[\s-]/g, '');
+  return /^[1-9]\d{8}$/.test(digits) ? digits : null;
+};
+
 export class UserService {
   static async findById(userId: string): Promise<User | null> {
     if (!isValidId(userId)) return null;
@@ -44,13 +50,14 @@ export class UserService {
     return rows.map((r) => r.id);
   }
 
-  /** Finds one person by their exact username: members cannot browse who else is registered. */
-  static async findByUsername(searchText: string, currentUserId: string): Promise<User[]> {
+  /** Finds a person by exact User ID or username: members cannot browse who else is registered. */
+  static async findExact(searchText: string, currentUserId: string): Promise<User[]> {
     const username = (searchText || '').trim().replace(/^@/, '').toLowerCase();
     if (!username) return [];
     return query<User>(
-      `SELECT ${selfUserColumns('u')} FROM users u WHERE u.id <> $1 AND u.username = $2 AND u.blocked_at IS NULL`,
-      [currentUserId, username]
+      `SELECT ${selfUserColumns('u')} FROM users u WHERE u.id <> $1 AND (u.user_code = $3::integer OR u.username = $2) AND u.blocked_at IS NULL
+        ORDER BY u.user_code = $3::integer DESC`,
+      [currentUserId, username, parseUserCode(searchText)]
     );
   }
 
@@ -70,9 +77,9 @@ export class UserService {
     const pattern = `%${escapeLike(trimmed)}%`;
     return query<User>(
       `SELECT ${selfUserColumns('u')} FROM users u
-        WHERE u.id <> $1 AND (u.username ILIKE $2 OR u.display_name ILIKE $2)
-        ORDER BY u.display_name ASC LIMIT 20`,
-      [currentUserId, pattern]
+        WHERE u.id <> $1 AND (u.user_code = $3::integer OR u.username ILIKE $2 OR u.display_name ILIKE $2)
+        ORDER BY (u.user_code = $3::integer) IS TRUE DESC, u.display_name ASC LIMIT 20`,
+      [currentUserId, pattern, parseUserCode(trimmed)]
     );
   }
 

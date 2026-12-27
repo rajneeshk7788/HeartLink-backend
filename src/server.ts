@@ -22,6 +22,7 @@ import { setIO } from './sockets/socketManager';
 import { registerPresenceHandlers } from './sockets/presence.socket';
 import { registerChatHandlers } from './sockets/chat.socket';
 import { registerCallHandlers } from './sockets/call.socket';
+import { registerFileHandlers } from './sockets/file.socket';
 
 /**
  * On Windows two processes can end up listening on the same port at once, and
@@ -182,6 +183,7 @@ async function startServer() {
     registerPresenceHandlers(io, socket);
     registerChatHandlers(io, socket);
     registerCallHandlers(io, socket);
+    registerFileHandlers(io, socket);
 
     socket.on('disconnect', () => {
       console.log(`[Socket] User disconnected: ${socket.data.userId} (socket ${socket.id})`);

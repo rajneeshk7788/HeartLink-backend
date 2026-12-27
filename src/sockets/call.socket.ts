@@ -2,7 +2,8 @@ import { Server, Socket } from 'socket.io';
 import { CallService } from '../services/call/call.service';
 import { CallStatus, CallType } from '../models/types';
 import { config } from '../config';
-import { isUserOnline } from './socketManager';
+import { PushService } from '../services/push/push.service';
+import { isUserActive, isUserConnected } from './socketManager';
 
 /**
  * Call signaling protocol (shared by web and mobile clients)
@@ -13,6 +14,7 @@ import { isUserOnline } from './socketManager';
  *   call:reject           { callId, reason? }
  *   call:end              { callId, reason?: 'connection-lost' }
  *   webrtc:ice-candidate  { callId, candidate }
+ *   call:pending          -                                      (app opened: is someone calling me?)
  *
  * server -> client
  *   call:initiated        { callId, receiverId }                 (to the calling socket)
@@ -35,6 +37,10 @@ interface ActiveCall {
   receiverSocketId?: string;
   callType: CallType;
   acceptedAt?: number;
+  /** What a phone needs to ring when its app opens only after the call started */
+  incoming: object;
+  callerCandidates: object[];
+  pushed?: boolean;
   ringTimer?: NodeJS.Timeout;
 }
 
@@ -58,6 +64,13 @@ const releaseCall = (call: ActiveCall): boolean => {
   return true;
 };
 
+/** Removes the ringing notification from phones whose app was closed. */
+const stopRingingPush = (call: ActiveCall): void => {
+  if (!call.pushed) return;
+  call.pushed = false;
+  void PushService.sendToUser(call.receiverId, { type: 'call_end', callId: call.callId }, 60);
+};
+
 type EndReason = 'ended' | 'cancelled' | 'missed' | 'disconnected' | 'rejected';
 
 const finalizeCall = async (
@@ -67,6 +80,7 @@ const finalizeCall = async (
   byUserId: string | null
 ): Promise<void> => {
   if (!releaseCall(call)) return;
+  stopRingingPush(call);
 
   let status: CallStatus;
   let duration = 0;
@@ -125,19 +139,28 @@ export const registerCallHandlers = (io: Server, socket: Socket): void => {
         });
         const callId = callRecord.id;
 
-        if (!isUserOnline(receiverId)) {
-          await CallService.updateCallStatus(callId, 'missed');
-          socket.emit('call:unavailable', { callId, receiverId, reason: 'offline' });
-          return;
-        }
-
         if (userActiveCall.has(receiverId)) {
           await CallService.updateCallStatus(callId, 'busy');
           socket.emit('call:busy', { callId, receiverId, reason: 'busy' });
           return;
         }
 
+        const incoming = {
+          callId,
+          caller: {
+            id: userId,
+            username: user?.username || 'caller',
+            displayName: user?.displayName || 'Caller',
+            avatar: user?.avatar,
+          },
+          callerId: userId,
+          callType,
+          conversationId: conversationId || null,
+          offer,
+        };
         const call: ActiveCall = {
+          incoming,
+          callerCandidates: [],
           callId,
           callerId: userId,
           receiverId,
@@ -156,30 +179,44 @@ export const registerCallHandlers = (io: Server, socket: Socket): void => {
           }
         }, config.callRingTimeoutMs);
 
+        // A phone whose app is closed or in the background rings through a notification
+        if (!isUserActive(receiverId)) {
+          call.pushed = await PushService.sendToUser(
+            receiverId,
+            { type: 'call', callId, callType, title: incoming.caller.displayName },
+            Math.round(config.callRingTimeoutMs / 1000)
+          );
+          if (!activeCalls.has(callId)) return stopRingingPush(call); // hung up meanwhile
+          if (!call.pushed && !isUserConnected(receiverId)) {
+            releaseCall(call);
+            await CallService.updateCallStatus(callId, 'missed');
+            socket.emit('call:unavailable', { callId, receiverId, reason: 'offline' });
+            return;
+          }
+        }
+
         await CallService.updateCallStatus(callId, 'ringing');
 
         // Acknowledge first so the caller knows the callId before ICE candidates flow
         socket.emit('call:initiated', { callId, receiverId });
 
-        io.to(`user:${receiverId}`).emit('call:incoming', {
-          callId,
-          caller: {
-            id: userId,
-            username: user?.username || 'caller',
-            displayName: user?.displayName || 'Caller',
-            avatar: user?.avatar,
-          },
-          callerId: userId,
-          callType,
-          conversationId: conversationId || null,
-          offer,
-        });
+        io.to(`user:${receiverId}`).emit('call:incoming', incoming);
       } catch (err: any) {
         console.error('[CallSocket] Error initiating call:', err.message);
         socket.emit('call:error', { message: err.message || 'Could not start call' });
       }
     }
   );
+
+  // The app was opened (for example from the call notification) while someone is calling
+  socket.on('call:pending', () => {
+    const call = activeCalls.get(userActiveCall.get(userId) || '');
+    if (!call || call.receiverId !== userId || call.acceptedAt) return;
+    socket.emit('call:incoming', call.incoming);
+    call.callerCandidates.forEach((candidate) =>
+      socket.emit('webrtc:ice-candidate', { callId: call.callId, from: call.callerId, candidate })
+    );
+  });
 
   socket.on('call:accept', async (payload: { callId?: string; answer?: any } = {}) => {
     const call = getCallForUser(payload?.callId, userId);
@@ -195,6 +232,7 @@ export const registerCallHandlers = (io: Server, socket: Socket): void => {
     call.acceptedAt = Date.now();
     call.receiverSocketId = socket.id;
     if (call.ringTimer) clearTimeout(call.ringTimer);
+    stopRingingPush(call);
 
     io.to(call.callerSocketId).emit('call:accepted', {
       callId: call.callId,
@@ -241,6 +279,7 @@ export const registerCallHandlers = (io: Server, socket: Socket): void => {
     if (!call || !payload.candidate) return;
 
     const isCaller = userId === call.callerId;
+    if (isCaller && !call.acceptedAt && call.callerCandidates.length < 100) call.callerCandidates.push(payload.candidate);
     const target = isCaller
       ? call.receiverSocketId || `user:${call.receiverId}` // before answer: every ringing device queues it
       : call.callerSocketId;

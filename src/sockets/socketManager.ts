@@ -43,12 +43,18 @@ export const emitToConversation = (conversationId: string, event: string, data: 
   }
 };
 
-export const isUserOnline = (userId: string): boolean => {
-  const sockets = onlineUsers.get(userId.toString());
-  return !!sockets && sockets.size > 0;
-};
+/** Connected with at least one device, even if the app is in the background. */
+export const isUserConnected = (userId: string): boolean => !!onlineUsers.get(userId)?.size;
 
-export const getOnlineUserIds = (): string[] =>
-  Array.from(onlineUsers.entries())
-    .filter(([, sockets]) => sockets.size > 0)
-    .map(([uid]) => uid);
+/** Devices that have the app on screen right now, per user. */
+export const activeSockets = new Map<string, Set<string>>();
+/** Users who left the app less than config.activeGraceMs ago: still shown as active. */
+export const leaving = new Map<string, NodeJS.Timeout>();
+
+/** Has the app on screen right now. */
+export const isUserActive = (userId: string): boolean => !!activeSockets.get(userId)?.size;
+
+/** Shown as "Active now": the app is open, or was until a moment ago. */
+export const isUserOnline = (userId: string): boolean => isUserActive(userId) || leaving.has(userId);
+
+export const getOnlineUserIds = (): string[] => [...new Set([...activeSockets.keys(), ...leaving.keys()])];

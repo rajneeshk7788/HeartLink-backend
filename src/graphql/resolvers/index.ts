@@ -5,6 +5,7 @@ import { CallService } from '../../services/call/call.service';
 import { AdminService, AdminUserFilter } from '../../services/admin/admin.service';
 import { isAdminEmail } from '../../config';
 import { disconnectUser, emitToUser, emitToUsers, getOnlineUserIds, isUserOnline } from '../../sockets/socketManager';
+import { PushService } from '../../services/push/push.service';
 import { User } from '../../models/types';
 
 export interface GraphQLContext {
@@ -126,7 +127,7 @@ export const resolvers = {
       return run(() =>
         isAdminEmail(user.email)
           ? UserService.searchUsers(query || '', user.id)
-          : UserService.findByUsername(query || '', user.id)
+          : UserService.findExact(query || '', user.id)
       );
     },
 
@@ -258,8 +259,37 @@ export const resolvers = {
 
       // Deliver to every device of every participant (chat list + open chat both update)
       emitToUsers(participantIds, 'message:new', serialize(message));
+      void PushService.notifyMessage(message, participantIds);
 
       return message;
+    },
+
+    ReactToMessage: async (
+      _: any,
+      { messageId, emoji }: { messageId: string; emoji?: string | null },
+      context: GraphQLContext
+    ) => {
+      const user = checkAuth(context);
+      const { message, participantIds } = await run(() => MessageService.react(messageId, user.id, emoji || null));
+      emitToUsers(participantIds, 'message:reaction', {
+        conversationId: message.conversationId,
+        messageId: message.id,
+        reactions: message.reactions,
+      });
+      return message;
+    },
+
+    RegisterPushToken: async (_: any, { token }: { token: string }, context: GraphQLContext) => {
+      const user = checkAuth(context);
+      await run(() => PushService.register(user.id, token));
+      // false: this server cannot send notifications, so the app stays connected instead
+      return PushService.enabled;
+    },
+
+    UnregisterPushToken: async (_: any, { token }: { token: string }, context: GraphQLContext) => {
+      const user = checkAuth(context);
+      await run(() => PushService.unregister(user.id, token));
+      return true;
     },
 
     MarkMessageAsRead: async (_: any, { messageId }: { messageId: string }, context: GraphQLContext) => {
@@ -364,6 +394,7 @@ export const resolvers = {
     AdminSignOutUser: async (_: any, { userId }: { userId: string }, context: GraphQLContext) => {
       const admin = checkAdmin(context);
       await run(() => AdminService.signOutUser(admin.id, userId));
+      await PushService.unregisterAll(userId);
       disconnectUser(userId);
       return true;
     },
@@ -375,6 +406,7 @@ export const resolvers = {
     ) => {
       const admin = checkAdmin(context);
       await run(() => AdminService.setPassword(admin.id, userId, password));
+      await PushService.unregisterAll(userId);
       disconnectUser(userId);
       return true;
     },

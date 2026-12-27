@@ -165,4 +165,36 @@ export const migrations: Migration[] = [
       );
     `,
   },
+  {
+    version: 5,
+    name: 'user_code',
+    sql: `
+      -- The short "User ID" people share to be found. Random, so ids cannot be guessed by counting up.
+      ALTER TABLE users ADD COLUMN user_code integer NOT NULL UNIQUE
+        DEFAULT (100000000 + floor(random() * 900000000))::integer;
+    `,
+  },
+  {
+    version: 6,
+    name: 'reactions_and_push',
+    sql: `
+      -- One emoji per person on a message
+      CREATE TABLE message_reactions (
+        message_id  uuid NOT NULL REFERENCES messages (id) ON DELETE CASCADE,
+        user_id     uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+        emoji       text NOT NULL,
+        created_at  timestamptz NOT NULL DEFAULT now(),
+        PRIMARY KEY (message_id, user_id)
+      );
+      CREATE INDEX message_reactions_user_idx ON message_reactions (user_id);
+
+      -- Phones that get notifications while the app is closed (Firebase Cloud Messaging)
+      CREATE TABLE push_tokens (
+        token       text PRIMARY KEY,
+        user_id     uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+        updated_at  timestamptz NOT NULL DEFAULT now()
+      );
+      CREATE INDEX push_tokens_user_idx ON push_tokens (user_id);
+    `,
+  },
 ];

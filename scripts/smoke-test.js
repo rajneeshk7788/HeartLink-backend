@@ -83,7 +83,7 @@ const waitFor = (socket, event, ms = 4000, pred = () => true) =>
   ok(lo.status === 200 && r3.status === 401, 'logout revokes the refresh token without an access token');
 
   // ---- GraphQL authorization ----
-  const convs = await gql(alice.accessToken, '{ GetConversations { id participants { id username email } } }');
+  const convs = await gql(alice.accessToken, '{ GetConversations { id participants { id username userCode email } } }');
   // The seeded alice<->bob chat (a local database may hold other conversations too)
   const conv = convs.data.GetConversations.find((c) => c.participants.some((p) => p.username === 'bob'));
   ok(!!conv, 'alice has the seeded conversation');
@@ -108,6 +108,17 @@ const waitFor = (socket, event, ms = 4000, pred = () => true) =>
   const browse = await gql(bob.accessToken, '{ all: SearchUsers(query:"") { id } part: SearchUsers(query:"ali") { id } exact: SearchUsers(query:"@Alice") { username } }');
   ok(browse.data.all.length === 0 && browse.data.part.length === 0, 'a member CANNOT browse other users');
   ok(browse.data.exact[0]?.username === 'alice', 'a member can find a friend by exact username');
+  const code = alice.user.userCode;
+  ok(/^[1-9]\d{8}$/.test(code) && code !== bob.user.userCode, 'every user has a 9-digit User ID');
+  ok(conv.participants.every((p) => /^[1-9]\d{8}$/.test(p.userCode)), 'chat partners carry their User ID');
+  const spaced = `${code.slice(0, 3)} ${code.slice(3, 6)} ${code.slice(6)}`;
+  const byId = await gql(bob.accessToken, `{ exact: SearchUsers(query:"${code}") { username userCode email } spaced: SearchUsers(query:"ID: ${spaced}") { username } part: SearchUsers(query:"${code.slice(0, 8)}") { id } long: SearchUsers(query:"99999999999") { id } }`);
+  ok(!byId.errors && byId.data.exact.length === 1 && byId.data.exact[0].username === 'alice' && byId.data.exact[0].email === null
+    && byId.data.spaced[0]?.username === 'alice', 'a member can find a friend by User ID');
+  ok(!byId.errors && byId.data.part.length === 0 && byId.data.long.length === 0, 'part of a User ID finds nobody');
+  const adminById = await gql(alice.accessToken, `{ SearchUsers(query:"${bob.user.userCode}") { username } AdminUsers(search:"${bob.user.userCode}") { username userCode } }`);
+  ok(adminById.data?.SearchUsers[0]?.username === 'bob' && adminById.data.AdminUsers.length === 1 && adminById.data.AdminUsers[0].userCode === bob.user.userCode,
+    'an admin can search by User ID');
   const u = `tmp${Date.now().toString(36)}`;
   const tmp = (await post('/api/auth/register', { username: u, email: `${u}@example.com`, password: 'Password123!', displayName: 'Temp User' })).json.data;
   const stranger = await gql(bob.accessToken, 'query($i:ID!){ GetUserProfile(userId:$i){ id } }', { i: tmp.user.id });
@@ -373,6 +384,48 @@ const waitFor = (socket, event, ms = 4000, pred = () => true) =>
   const hist = await gql(alice.accessToken, '{ GetCallHistory { status duration caller { username } } }');
   const statuses = hist.data.GetCallHistory.map((c) => c.status);
   ok(statuses.includes('completed') && statuses.includes('missed'), `call history statuses: ${statuses.join(', ')}`);
+
+  // ---- Reactions ----
+  const target = (await gql(alice.accessToken, `mutation{ SendMessage(conversationId:"${conv.id}", content:"react to me"){ id reactions { emoji } } }`)).data.SendMessage;
+  ok(target.reactions.length === 0, 'a new message has no reactions');
+  const REACT = 'mutation($m:ID!,$e:String){ ReactToMessage(messageId:$m, emoji:$e){ reactions { userId emoji } } }';
+  const reactionEvt = waitFor(sa, 'message:reaction');
+  await gql(bob.accessToken, REACT, { m: target.id, e: '❤️' });
+  const evt = await reactionEvt;
+  ok(evt?.messageId === target.id && evt.reactions[0]?.emoji === '❤️' && evt.reactions[0].userId === bobId, 'the sender sees a reaction live');
+  const changed = await gql(bob.accessToken, REACT, { m: target.id, e: '👍🏽' });
+  ok(changed.data?.ReactToMessage.reactions.length === 1 && changed.data.ReactToMessage.reactions[0].emoji === '👍🏽', 'a second emoji replaces the first');
+  const listed = await gql(alice.accessToken, `{ GetMessages(conversationId:"${conv.id}"){ id reactions { emoji } } }`);
+  ok(listed.data.GetMessages.find((m) => m.id === target.id)?.reactions[0]?.emoji === '👍🏽', 'reactions are stored');
+  const badEmoji = await Promise.all(['hello', '❤️👍', '<b>', '1'].map((e) => gql(bob.accessToken, REACT, { m: target.id, e })));
+  ok(badEmoji.every((r) => r.errors), 'only a single emoji is accepted');
+  ok(!!(await gql(charlie.accessToken, REACT, { m: target.id, e: '😂' })).errors, 'a stranger CANNOT react');
+  const undone = await gql(bob.accessToken, REACT, { m: target.id, e: null });
+  ok(undone.data?.ReactToMessage.reactions.length === 0, 'a reaction can be removed');
+
+  // ---- Phone-to-phone file transfer ----
+  const ask = (s, event, payload) => new Promise((r) => s.emit(event, payload, r));
+  const apkOffer = { conversationId: conv.id, name: '../My app.apk', size: 5000 };
+  ok((await ask(sa, 'file:offer', { ...apkOffer, name: 'virus.exe' })).ok === false, 'only APK files can be offered');
+  const sc2 = await connect(charlie.accessToken);
+  ok((await ask(sc2, 'file:offer', apkOffer)).ok === false, 'a stranger CANNOT offer a file in a chat');
+  const offered = waitFor(sb, 'file:incoming');
+  const fileSent = await ask(sa, 'file:offer', apkOffer);
+  const fileGot = await offered;
+  ok(fileSent.ok && fileGot?.transferId === fileSent.transferId && fileGot.name === 'My app.apk' && fileGot.from.id === alice.user.id, 'the friend is asked to accept a file');
+  const earlySignal = waitFor(sb, 'file:signal', 500);
+  sa.emit('file:signal', { transferId: fileSent.transferId, data: { early: true } });
+  ok((await earlySignal) === null, 'nothing is passed on before the friend accepts');
+  ok((await ask(sc2, 'file:accept', { transferId: fileSent.transferId })) === false, 'a stranger CANNOT accept the file');
+  const fileAccepted = waitFor(sa, 'file:accepted');
+  ok((await ask(sb, 'file:accept', { transferId: fileSent.transferId })) === true && !!(await fileAccepted), 'accepting reaches the sender');
+  const fileSignal = waitFor(sb, 'file:signal');
+  sa.emit('file:signal', { transferId: fileSent.transferId, data: { sdp: 'x' } });
+  ok((await fileSignal)?.data.sdp === 'x', 'the two phones can find each other');
+  const fileClosed = waitFor(sb, 'file:closed');
+  sa.emit('file:close', { transferId: fileSent.transferId, reason: 'done' });
+  ok((await fileClosed)?.reason === 'done', 'the end of the transfer reaches both');
+  sc2.disconnect();
 
   // Reject flow
   const inc2 = waitFor(sb, 'call:incoming');

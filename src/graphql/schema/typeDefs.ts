@@ -31,6 +31,8 @@ export const typeDefs = `#graphql
   type User {
     id: ID!
     username: String!
+    "Short 9-digit User ID that people share to be found."
+    userCode: String
     "Only visible on your own user record; null for everyone else."
     email: String
     displayName: String!
@@ -59,6 +61,7 @@ export const typeDefs = `#graphql
   type AdminUser {
     id: ID!
     username: String!
+    userCode: String
     email: String!
     displayName: String!
     avatar: String
@@ -116,6 +119,12 @@ export const typeDefs = `#graphql
     updatedAt: String!
   }
 
+  "One person's emoji on a message."
+  type Reaction {
+    userId: ID!
+    emoji: String!
+  }
+
   type Message {
     id: ID!
     conversationId: ID!
@@ -123,6 +132,7 @@ export const typeDefs = `#graphql
     content: String!
     type: MessageType!
     readBy: [ID!]!
+    reactions: [Reaction!]!
     status: MessageStatus!
     createdAt: String!
     updatedAt: String!
@@ -184,6 +194,11 @@ export const typeDefs = `#graphql
     SendMessage(conversationId: ID!, content: String!, type: MessageType): Message!
     MarkMessageAsRead(messageId: ID!): Message!
     MarkConversationAsRead(conversationId: ID!): Conversation!
+    "Puts your emoji on a message (one per person); without emoji it is removed."
+    ReactToMessage(messageId: ID!, emoji: String): Message!
+    "This phone's Firebase token, for notifications while the app is closed."
+    RegisterPushToken(token: String!): Boolean!
+    UnregisterPushToken(token: String!): Boolean!
     "forEveryone (default) needs you to be the sender; false removes any message from your own view only."
     DeleteMessage(messageId: ID!, forEveryone: Boolean = true): Boolean!
     "Deletes the chat for you. The other person keeps their copy; it returns if a new message arrives."

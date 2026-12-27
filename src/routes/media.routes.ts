@@ -4,6 +4,7 @@ import { requireAuth, AuthenticatedRequest } from '../middleware/auth.middleware
 import { rateLimit } from '../middleware/rateLimit.middleware';
 import { MediaService, MAX_IMAGE_BYTES } from '../services/media/media.service';
 import { isAdminEmail } from '../config';
+import { PushService } from '../services/push/push.service';
 import { emitToUsers } from '../sockets/socketManager';
 
 /**
@@ -49,6 +50,7 @@ router.post('/', requireAuth, uploadLimiter, handleUpload, async (req: Authentic
     const { message, participantIds } = await MediaService.sendImage(req.user!.id, conversationId, file.buffer);
     const payload = JSON.parse(JSON.stringify(message));
     emitToUsers(participantIds, 'message:new', payload);
+    void PushService.notifyMessage(payload, participantIds);
     res.status(201).json({ success: true, data: { message: payload } });
   } catch (err: any) {
     const msg: string = err?.message || 'Could not send photo';

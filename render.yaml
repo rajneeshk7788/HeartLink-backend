@@ -47,6 +47,9 @@ services:
       # Fixed password for the first of them (10+ characters); the account is created if missing
       - key: ADMIN_PASSWORD
         sync: false
+      # Notifications while the app is closed: Firebase service account key (the whole JSON)
+      - key: FIREBASE_SERVICE_ACCOUNT
+        sync: false
       # Optional: SMTP for password-reset emails (forgot password does not work without it)
       # Relay for calls between different networks. Set these in the Render dashboard.
       - key: TURN_URL

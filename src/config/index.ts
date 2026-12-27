@@ -80,6 +80,12 @@ export const config = {
   // Fixed password of the first ADMIN_EMAILS account, which is then created when missing.
   // Set it only in the hosting dashboard, never in the code: the repository can be read by others.
   adminPassword: process.env.ADMIN_PASSWORD || '',
+  // Notifications while the app is closed: the service account key (JSON, or that JSON in base64)
+  // from Firebase → Project settings → Service accounts. A secret: only in the hosting dashboard.
+  firebaseServiceAccount: process.env.FIREBASE_SERVICE_ACCOUNT || '',
+  fcmEndpoint: process.env.FCM_ENDPOINT || 'https://fcm.googleapis.com',
+  // How long someone still shows as active after leaving the app
+  activeGraceMs: parseInt(process.env.ACTIVE_GRACE_MS || '60000', 10),
   callRingTimeoutMs: parseInt(process.env.CALL_RING_TIMEOUT_MS || '45000', 10),
 };
 
