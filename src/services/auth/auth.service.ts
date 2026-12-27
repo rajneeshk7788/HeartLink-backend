@@ -230,6 +230,23 @@ export class AuthService {
     return { message: 'Password has been reset successfully. Please log in with your new password.' };
   }
 
+  /** Sets a new password and ends all sessions. Callers must check permission first. */
+  static async setPassword(userId: string, newPassword: string): Promise<void> {
+    if (newPassword.length < 6 || Buffer.byteLength(newPassword) > 72) {
+      throw new Error('Password must be 6 to 72 characters long');
+    }
+    const passwordHash = await bcrypt.hash(newPassword, BCRYPT_ROUNDS);
+    await withTransaction(async (tx) => {
+      await tx.query(
+        `UPDATE users
+            SET password_hash = $2, reset_password_token = NULL, reset_password_expires = NULL, updated_at = now()
+          WHERE id = $1`,
+        [userId, passwordHash]
+      );
+      await tx.query('DELETE FROM refresh_tokens WHERE user_id = $1', [userId]);
+    });
+  }
+
   static async getMe(userId: string): Promise<User> {
     const user = await queryOne<User>(`SELECT ${selfUserColumns('u')} FROM users u WHERE u.id = $1`, [userId]);
     if (!user) {

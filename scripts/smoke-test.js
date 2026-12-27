@@ -121,6 +121,11 @@ const waitFor = (socket, event, ms = 4000, pred = () => true) =>
     AdminSetUserBlocked: `mutation{ AdminSetUserBlocked(userId:"${tmp.user.id}", blocked:true) { id } }`,
     AdminDeleteUser: `mutation{ AdminDeleteUser(userId:"${tmp.user.id}") }`,
     AdminDeleteMessage: `mutation{ AdminDeleteMessage(messageId:"${conv.id}") }`,
+    AdminUserDetails: `{ AdminUserDetails(userId:"${tmp.user.id}") { chatCount } }`,
+    AdminLog: '{ AdminLog { id } }',
+    AdminSignOutUser: `mutation{ AdminSignOutUser(userId:"${tmp.user.id}") }`,
+    AdminSetPassword: `mutation{ AdminSetPassword(userId:"${tmp.user.id}", password:"Hacked123!") }`,
+    AdminDeleteConversation: `mutation{ AdminDeleteConversation(conversationId:"${conv.id}") }`,
   };
   for (const [name, op] of Object.entries(adminOps)) {
     const r = await gql(bob.accessToken, op);
@@ -157,10 +162,42 @@ const waitFor = (socket, event, ms = 4000, pred = () => true) =>
   ok(!!(await login(`${u}@example.com`))?.accessToken, 'an unblocked user can sign in again');
   const self = await gql(alice.accessToken, block, { i: alice.user.id, b: true });
   ok(!!self.errors, 'an admin account cannot be blocked');
+
+  // Details, filters, sign-out, new password and deleting a chat
+  const det = await gql(alice.accessToken, `query($i:ID!,$s:String){ AdminUserDetails(userId:$i){ user { email statusMessage } chatCount callCount photoCount deviceCount lastSignIn blockedAt }
+    fresh: AdminUsers(search:$s, filter:new){ id } blocked: AdminUsers(search:$s, filter:blocked){ id } online: AdminUsers(search:$s, filter:online){ id } AdminCalls(userId:$i){ id } }`, { i: tmp.user.id, s: `${u}@example` });
+  ok(!det.errors && det.data.AdminUserDetails.user.email === `${u}@example.com` && det.data.AdminUserDetails.chatCount === 1 && det.data.AdminUserDetails.deviceCount === 1 && !!det.data.AdminUserDetails.lastSignIn && det.data.AdminCalls.length === 0, 'admin sees the details of a user');
+  ok(det.data?.fresh.length === 1 && det.data.blocked.length === 0 && det.data.online.length === 0, 'admin can filter users');
+  const before = await login(`${u}@example.com`);
+  const out = await gql(alice.accessToken, 'mutation($i:ID!){ AdminSignOutUser(userId:$i) }', { i: tmp.user.id });
+  ok(out.data?.AdminSignOutUser && (await post('/api/auth/refresh-token', { refreshToken: before.refreshToken })).status === 401, 'admin can sign a user out everywhere');
+  const setPw = 'mutation($i:ID!,$p:String!){ AdminSetPassword(userId:$i, password:$p) }';
+  ok(!!(await gql(alice.accessToken, setPw, { i: tmp.user.id, p: '123' })).errors, 'a too short new password is refused');
+  const pw = await gql(alice.accessToken, setPw, { i: tmp.user.id, p: 'Changed456!' });
+  const newLogin = await post('/api/auth/login', { email: `${u}@example.com`, password: 'Changed456!' });
+  ok(pw.data?.AdminSetPassword && !(await login(`${u}@example.com`)) && newLogin.status === 200, 'admin can set a new password');
+  ok(!!(await gql(alice.accessToken, setPw, { i: alice.user.id, p: 'Changed456!' })).errors, "an admin's password cannot be changed this way");
+  const c2 = await gql(newLogin.json.data.accessToken, 'mutation($p:ID!){ CreateConversation(participantId:$p){ id } }', { p: charlie.user.id });
+  const cid2 = c2.data.CreateConversation.id;
+  const adminDelChat = await gql(alice.accessToken, 'mutation($c:ID!){ AdminDeleteConversation(conversationId:$c) }', { c: cid2 });
+  const charlieList = await gql(charlie.accessToken, '{ GetConversations { id } }');
+  ok(adminDelChat.data?.AdminDeleteConversation && !charlieList.data.GetConversations.some((c) => c.id === cid2), 'admin can delete a chat for everyone');
+  const log = await gql(alice.accessToken, '{ AdminLog { action targetId targetName adminName createdAt } }');
+  ok(log.data?.AdminLog[0].action === 'delete_chat' && log.data.AdminLog.some((l) => l.action === 'set_password' && l.targetName) && !JSON.stringify(log).includes('Changed456'), 'admin actions are logged, without passwords');
+
   const wiped = await gql(alice.accessToken, 'mutation($i:ID!){ AdminDeleteUser(userId:$i) }', { i: tmp.user.id });
   const gone = await login(`${u}@example.com`);
   const bobList = await gql(bob.accessToken, '{ GetConversations { id } }');
   ok(wiped.data?.AdminDeleteUser && !gone && !bobList.data.GetConversations.some((c) => c.id === cid0), 'admin can delete an account with its chats');
+
+  // ---- Admin web dashboard ----
+  const page = await fetch(`${BASE}/admin/users/`);
+  const html = await page.text();
+  const csp = page.headers.get('content-security-policy') || '';
+  ok(page.status === 200 && html.includes('ConnectPulse Admin') && /frame-ancestors 'none'/.test(csp) && !/script-src[^;]*unsafe/.test(csp), 'the admin web dashboard is served with a strict security policy');
+  const asset = html.match(/src="(\/admin\/_next\/static\/[^"]+\.js)"/)?.[1];
+  ok(!!asset && (await fetch(BASE + asset)).status === 200, "the dashboard's scripts load");
+  ok((await fetch(`${BASE}/admin/..%2f..%2fpackage.json`)).status !== 200 && (await fetch(`${BASE}/admin/nope`)).status === 404, 'nothing else is served from /admin');
 
   // ---- Sockets ----
   const sa = await connect(alice.accessToken);

@@ -70,6 +70,36 @@ export const typeDefs = `#graphql
     blocked: Boolean!
     isAdmin: Boolean!
     messageCount: Int!
+    statusMessage: String
+  }
+
+  enum AdminUserFilter {
+    all
+    online
+    blocked
+    new
+  }
+
+  type AdminUserDetails {
+    user: AdminUser!
+    blockedAt: String
+    chatCount: Int!
+    callCount: Int!
+    photoCount: Int!
+    "Devices that are still signed in."
+    deviceCount: Int!
+    lastSignIn: String
+  }
+
+  "One action of an admin."
+  type AdminLogEntry {
+    id: ID!
+    action: String!
+    targetId: ID!
+    "The user, or the people in the chat; null when deleted since."
+    targetName: String
+    adminName: String
+    createdAt: String!
   }
 
   type UnreadCount {
@@ -138,11 +168,14 @@ export const typeDefs = `#graphql
 
     "The Admin* operations need an account listed in ADMIN_EMAILS."
     AdminStats: AdminStats!
-    AdminUsers(search: String, limit: Int, offset: Int): [AdminUser!]!
+    AdminUsers(search: String, limit: Int, offset: Int, filter: AdminUserFilter = all): [AdminUser!]!
+    AdminUserDetails(userId: ID!): AdminUserDetails!
     "Chats of one user, or of everybody without userId."
     AdminConversations(userId: ID, limit: Int, offset: Int): [Conversation!]!
     AdminMessages(conversationId: ID!, limit: Int, offset: Int): [Message!]!
-    AdminCalls(limit: Int, offset: Int): [CallRecord!]!
+    "Calls of one user, or of everybody without userId."
+    AdminCalls(userId: ID, limit: Int, offset: Int): [CallRecord!]!
+    AdminLog(limit: Int, offset: Int): [AdminLogEntry!]!
   }
 
   type Mutation {
@@ -167,6 +200,12 @@ export const typeDefs = `#graphql
     AdminSetUserBlocked(userId: ID!, blocked: Boolean!): AdminUser!
     "Permanently deletes the account and all of its chats."
     AdminDeleteUser(userId: ID!): Boolean!
+    "Ends all sessions of the user."
+    AdminSignOutUser(userId: ID!): Boolean!
+    "Sets a new password and ends all sessions of the user."
+    AdminSetPassword(userId: ID!, password: String!): Boolean!
+    "Deletes a chat for everyone in it."
+    AdminDeleteConversation(conversationId: ID!): Boolean!
     "Deletes any message for everyone."
     AdminDeleteMessage(messageId: ID!): Boolean!
   }

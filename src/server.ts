@@ -11,6 +11,7 @@ import { connectDB, disconnectDB } from './db';
 import authRoutes from './routes/auth.routes';
 import mediaRoutes from './routes/media.routes';
 import iceRoutes from './routes/ice.routes';
+import adminRoutes from './routes/admin.routes';
 import { typeDefs } from './graphql/schema/typeDefs';
 import { resolvers, GraphQLContext } from './graphql/resolvers';
 import { getContextUserFromToken } from './middleware/auth.middleware';
@@ -79,6 +80,9 @@ async function startServer() {
   app.use('/api/auth', authRoutes);
   app.use('/api/media', mediaRoutes);
   app.use('/api/ice-servers', iceRoutes);
+
+  // Admin web dashboard
+  app.use('/admin', adminRoutes);
 
   // Health check endpoint
   app.get('/api/health', (req: Request, res: Response) => {

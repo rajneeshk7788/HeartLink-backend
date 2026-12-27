@@ -2,7 +2,7 @@ import { GraphQLError } from 'graphql';
 import { UserService } from '../../services/user/user.service';
 import { MessageService } from '../../services/message/message.service';
 import { CallService } from '../../services/call/call.service';
-import { AdminService } from '../../services/admin/admin.service';
+import { AdminService, AdminUserFilter } from '../../services/admin/admin.service';
 import { isAdminEmail } from '../../config';
 import { disconnectUser, emitToUser, emitToUsers, getOnlineUserIds, isUserOnline } from '../../sockets/socketManager';
 import { User } from '../../models/types';
@@ -79,6 +79,15 @@ export const resolvers = {
     isAdmin: (parent: any) => isAdminEmail(parent.email),
     createdAt: (parent: any) => toISORequired(parent.createdAt),
     lastSeen: (parent: any) => toISO(parent.lastSeen),
+  },
+
+  AdminUserDetails: {
+    blockedAt: (parent: any) => toISO(parent.blockedAt),
+    lastSignIn: (parent: any) => toISO(parent.lastSignIn),
+  },
+
+  AdminLogEntry: {
+    createdAt: (parent: any) => toISORequired(parent.createdAt),
   },
 
   Conversation: {
@@ -169,9 +178,23 @@ export const resolvers = {
       return run(async () => ({ ...(await AdminService.getStats()), onlineUsers: getOnlineUserIds().length }));
     },
 
-    AdminUsers: async (_: any, { search, limit, offset }: Page & { search?: string }, context: GraphQLContext) => {
+    AdminUsers: async (
+      _: any,
+      { search, limit, offset, filter }: Page & { search?: string; filter?: AdminUserFilter },
+      context: GraphQLContext
+    ) => {
       checkAdmin(context);
-      return run(() => AdminService.getUsers(search, limit, offset));
+      return run(() => AdminService.getUsers(search, limit, offset, filter || 'all', getOnlineUserIds()));
+    },
+
+    AdminUserDetails: async (_: any, { userId }: { userId: string }, context: GraphQLContext) => {
+      checkAdmin(context);
+      return run(() => AdminService.getUserDetails(userId));
+    },
+
+    AdminLog: async (_: any, { limit, offset }: Page, context: GraphQLContext) => {
+      checkAdmin(context);
+      return run(() => AdminService.getLog(limit, offset));
     },
 
     AdminConversations: async (
@@ -192,9 +215,9 @@ export const resolvers = {
       return run(() => AdminService.getMessages(admin.id, conversationId, limit, offset));
     },
 
-    AdminCalls: async (_: any, { limit, offset }: Page, context: GraphQLContext) => {
+    AdminCalls: async (_: any, { userId, limit, offset }: Page & { userId?: string }, context: GraphQLContext) => {
       checkAdmin(context);
-      return run(() => AdminService.getCalls(limit, offset));
+      return run(() => AdminService.getCalls(userId, limit, offset));
     },
   },
 
@@ -335,6 +358,35 @@ export const resolvers = {
       const affected = await run(() => AdminService.deleteUser(admin.id, userId));
       disconnectUser(userId);
       affected.forEach((a) => emitToUser(a.userId, 'conversation:deleted', { conversationId: a.conversationId }));
+      return true;
+    },
+
+    AdminSignOutUser: async (_: any, { userId }: { userId: string }, context: GraphQLContext) => {
+      const admin = checkAdmin(context);
+      await run(() => AdminService.signOutUser(admin.id, userId));
+      disconnectUser(userId);
+      return true;
+    },
+
+    AdminSetPassword: async (
+      _: any,
+      { userId, password }: { userId: string; password: string },
+      context: GraphQLContext
+    ) => {
+      const admin = checkAdmin(context);
+      await run(() => AdminService.setPassword(admin.id, userId, password));
+      disconnectUser(userId);
+      return true;
+    },
+
+    AdminDeleteConversation: async (
+      _: any,
+      { conversationId }: { conversationId: string },
+      context: GraphQLContext
+    ) => {
+      const admin = checkAdmin(context);
+      const participantIds = await run(() => AdminService.deleteConversation(admin.id, conversationId));
+      emitToUsers(participantIds, 'conversation:deleted', { conversationId });
       return true;
     },
 

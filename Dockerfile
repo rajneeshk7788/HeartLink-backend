@@ -26,6 +26,8 @@ RUN npm ci --omit=dev && npm cache clean --force
 
 # Copy compiled JavaScript from builder
 COPY --from=builder /app/dist ./dist
+# Admin web dashboard
+COPY public ./public
 
 # Security: run as non-root user
 USER node

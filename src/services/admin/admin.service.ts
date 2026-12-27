@@ -13,11 +13,35 @@ import {
 import { isAdminEmail } from '../../config';
 import { escapeLike } from '../user/user.service';
 import { MessageService } from '../message/message.service';
+import { AuthService } from '../auth/auth.service';
 
 export interface AdminUser extends User {
   blocked: boolean;
   messageCount: number;
 }
+
+export interface AdminUserDetails {
+  user: AdminUser;
+  blockedAt: Date | null;
+  chatCount: number;
+  callCount: number;
+  photoCount: number;
+  /** Devices that are still signed in. */
+  deviceCount: number;
+  lastSignIn: Date | null;
+}
+
+export interface AdminLogEntry {
+  id: string;
+  action: string;
+  targetId: string;
+  createdAt: Date;
+  adminName: string | null;
+  /** Name of the user, or of the people in the chat; null when it has been deleted since. */
+  targetName: string | null;
+}
+
+export type AdminUserFilter = 'all' | 'online' | 'blocked' | 'new';
 
 export interface AdminStats {
   totalUsers: number;
@@ -52,13 +76,24 @@ export class AdminService {
   }
 
   /** All users, newest first; `search` matches name, username or email. */
-  static async getUsers(search?: string | null, limit?: number | null, offset?: number | null): Promise<AdminUser[]> {
+  static async getUsers(
+    search?: string | null,
+    limit?: number | null,
+    offset?: number | null,
+    filter: AdminUserFilter = 'all',
+    onlineIds: string[] = []
+  ): Promise<AdminUser[]> {
     const pattern = `%${escapeLike((search || '').trim().slice(0, 100))}%`;
     return query<AdminUser>(
       `SELECT ${adminUserColumns} FROM users u
-        WHERE u.username ILIKE $1 OR u.display_name ILIKE $1 OR u.email ILIKE $1
+        WHERE (u.username ILIKE $1 OR u.display_name ILIKE $1 OR u.email ILIKE $1)
+          AND CASE $4::text
+                WHEN 'online' THEN u.id = ANY($5::uuid[])
+                WHEN 'blocked' THEN u.blocked_at IS NOT NULL
+                WHEN 'new' THEN u.created_at > now() - interval '7 days'
+                ELSE true END
         ORDER BY u.created_at DESC, u.id LIMIT $2 OFFSET $3`,
-      [pattern, ...page(limit, offset)]
+      [pattern, ...page(limit, offset), filter, onlineIds]
     );
   }
 
@@ -68,6 +103,22 @@ export class AdminService {
       : null;
     if (!user) throw new Error('User not found');
     return user;
+  }
+
+  static async getUserDetails(userId: string): Promise<AdminUserDetails> {
+    const user = await AdminService.getUser(userId);
+    const details = await queryOne<Omit<AdminUserDetails, 'user'>>(
+      `SELECT u.blocked_at AS "blockedAt",
+              (SELECT count(*)::int FROM conversation_participants WHERE user_id = u.id) AS "chatCount",
+              (SELECT count(*)::int FROM call_records WHERE caller_id = u.id OR receiver_id = u.id) AS "callCount",
+              (SELECT count(*)::int FROM media WHERE uploader_id = u.id) AS "photoCount",
+              (SELECT count(*)::int FROM refresh_tokens WHERE user_id = u.id) AS "deviceCount",
+              (SELECT max(created_at) FROM refresh_tokens WHERE user_id = u.id) AS "lastSignIn"
+         FROM users u WHERE u.id = $1`,
+      [userId]
+    );
+    if (!details) throw new Error('User not found');
+    return { user, ...details };
   }
 
   /** Chats of one user, or of everybody, most recent first. */
@@ -105,11 +156,35 @@ export class AdminService {
     );
   }
 
-  static async getCalls(limit?: number | null, offset?: number | null): Promise<CallRecord[]> {
+  /** Calls of one user, or of everybody, most recent first. */
+  static async getCalls(
+    userId?: string | null,
+    limit?: number | null,
+    offset?: number | null
+  ): Promise<CallRecord[]> {
+    if (userId && !isValidId(userId)) throw new Error('User not found');
     return query<CallRecord>(
       `SELECT ${callColumns('cr', 'ca', 're')} FROM call_records cr
          JOIN users ca ON ca.id = cr.caller_id JOIN users re ON re.id = cr.receiver_id
-        ORDER BY cr.created_at DESC, cr.id LIMIT $1 OFFSET $2`,
+        WHERE $1::uuid IS NULL OR cr.caller_id = $1::uuid OR cr.receiver_id = $1::uuid
+        ORDER BY cr.created_at DESC, cr.id LIMIT $2 OFFSET $3`,
+      [userId || null, ...page(limit, offset)]
+    );
+  }
+
+  /** What admins did, most recent first. */
+  static async getLog(limit?: number | null, offset?: number | null): Promise<AdminLogEntry[]> {
+    return query<AdminLogEntry>(
+      `SELECT l.id::text AS id, l.action, l.target_id::text AS "targetId", l.created_at AS "createdAt",
+              a.display_name AS "adminName",
+              COALESCE(t.display_name,
+                (SELECT string_agg(p.display_name, ' & ' ORDER BY p.display_name)
+                   FROM conversation_participants cp JOIN users p ON p.id = cp.user_id
+                  WHERE cp.conversation_id = l.target_id)) AS "targetName"
+         FROM admin_log l
+         LEFT JOIN users a ON a.id = l.admin_id
+         LEFT JOIN users t ON t.id = l.target_id
+        ORDER BY l.id DESC LIMIT $1 OFFSET $2`,
       page(limit, offset)
     );
   }
@@ -123,6 +198,30 @@ export class AdminService {
     });
     await AdminService.log(adminId, blocked ? 'block_user' : 'unblock_user', userId);
     return AdminService.getUser(userId);
+  }
+
+  /** Ends all of the user's sessions; they can sign in again with their password. */
+  static async signOutUser(adminId: string, userId: string): Promise<void> {
+    await AdminService.assertNotAdmin(userId);
+    await query('DELETE FROM refresh_tokens WHERE user_id = $1', [userId]);
+    await AdminService.log(adminId, 'sign_out_user', userId);
+  }
+
+  /** For users who forgot their password. Also signs them out everywhere. */
+  static async setPassword(adminId: string, userId: string, password: string): Promise<void> {
+    await AdminService.assertNotAdmin(userId);
+    await AuthService.setPassword(userId, password);
+    await AdminService.log(adminId, 'set_password', userId);
+  }
+
+  /** Permanently deletes a chat for everyone in it. Returns its members. */
+  static async deleteConversation(adminId: string, conversationId: string): Promise<string[]> {
+    if (!isValidId(conversationId)) throw new Error('Conversation not found');
+    const participantIds = await MessageService.getParticipantIds(conversationId);
+    const deleted = await queryOne('DELETE FROM conversations WHERE id = $1 RETURNING id', [conversationId]);
+    if (!deleted) throw new Error('Conversation not found');
+    await AdminService.log(adminId, 'delete_chat', conversationId);
+    return participantIds;
   }
 
   /** Permanently deletes an account with all of its chats. Returns the chats' other members, to tell their apps. */
